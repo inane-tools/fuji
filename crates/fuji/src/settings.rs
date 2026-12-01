@@ -444,6 +444,13 @@ impl SettingsView {
 
 /// What Fuji is built on, for the Open Source section: name, what it does,
 /// license, and where it lives.
+/// People who contributed to Fuji: (name, what they did, profile).
+const CONTRIBUTORS: &[(&str, &str, &str)] = &[(
+    "profi248",
+    "Security keys, Advanced Data Protection, iPhone pairing, Add to Album and speedups",
+    "https://github.com/profi248",
+)];
+
 const CREDITS: &[(&str, &str, &str, &str)] = &[
     (
         "GPUI",
@@ -714,8 +721,8 @@ impl Render for SettingsView {
                         cx.notify();
                     }))
                     .child(div().flex_1().child(heading(
-                        "Open Source",
-                        Some("The projects Fuji is built on."),
+                        "Credits",
+                        Some("The people and projects Fuji is built on."),
                     )))
                     .child(crate::assets::icon(
                         if open { "caret-up" } else { "caret-down" },
@@ -730,34 +737,40 @@ impl Render for SettingsView {
                         .flex()
                         .flex_wrap()
                         .gap_x(px(24.))
-                        .children(CREDITS.iter().map(|&(name, purpose, license, url)| {
-                            div()
-                                .w(px(280.))
-                                .py(px(5.))
-                                .flex()
-                                .items_baseline()
-                                .justify_between()
-                                .gap(px(8.))
-                                .child(
+                        .children(
+                            CONTRIBUTORS
+                                .iter()
+                                .map(|&(name, what, url)| (name, what, "Contributor", url))
+                                .chain(CREDITS.iter().copied())
+                                .map(|(name, purpose, license, url)| {
                                     div()
-                                        .id(name)
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::text_title())
-                                        .cursor_pointer()
-                                        .hover(|el| el.text_color(theme::text()))
-                                        .tooltip(ui::tooltip(purpose))
-                                        .on_click(move |_, _, cx| cx.open_url(url))
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme::text_meta())
-                                        .truncate()
-                                        .child(license),
-                                )
-                        })),
+                                        .w(px(280.))
+                                        .py(px(5.))
+                                        .flex()
+                                        .items_baseline()
+                                        .justify_between()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .id(name)
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme::text_title())
+                                                .cursor_pointer()
+                                                .hover(|el| el.text_color(theme::text()))
+                                                .tooltip(ui::tooltip(purpose))
+                                                .on_click(move |_, _, cx| cx.open_url(url))
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme::text_meta())
+                                                .truncate()
+                                                .child(license),
+                                        )
+                                }),
+                        ),
                 )
             });
 

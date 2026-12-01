@@ -11,6 +11,8 @@ pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
 
 /// Why signing didn't happen.
 #[derive(Debug, Clone)]
+// Windows asks for the PIN itself, so only Linux makes the PIN errors.
+#[cfg_attr(windows, allow(dead_code))]
 pub enum KeyError {
     /// The key has a PIN: ask for it, then sign again with it.
     NeedsPin,
