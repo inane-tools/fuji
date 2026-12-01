@@ -1779,6 +1779,12 @@ fn missing_asset(asset: &Value) -> Asset {
     }
 }
 
+fn debug(message: &str) {
+    if std::env::var_os("FUJI_DEBUG").is_some() {
+        eprintln!("fuji-icloud: photos: {message}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2023,11 +2029,5 @@ mod tests {
             error_for(500, "oops"),
             PhotosError::Unexpected { status: 500, .. }
         ));
-    }
-}
-
-fn debug(message: &str) {
-    if std::env::var_os("FUJI_DEBUG").is_some() {
-        eprintln!("fuji-icloud: photos: {message}");
     }
 }
