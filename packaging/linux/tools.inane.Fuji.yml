@@ -2,9 +2,10 @@
 # Ubuntu, so it runs on this runtime's newer libraries). Fuji's updater
 # doesn't replace a Flatpak; it points to the releases page instead.
 app-id: tools.inane.Fuji
-runtime: org.freedesktop.Platform
-runtime-version: "26.08"
-sdk: org.freedesktop.Sdk
+# GNOME's runtime, for the WebKitGTK the sign-in window shows Apple's page in.
+runtime: org.gnome.Platform
+runtime-version: "51"
+sdk: org.gnome.Sdk
 command: fuji
 finish-args:
   - --share=network
@@ -29,12 +30,15 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 fuji /app/bin/fuji
+      - install -Dm755 fuji-signin /app/bin/fuji-signin
       - install -Dm644 tools.inane.Fuji.desktop /app/share/applications/tools.inane.Fuji.desktop
       - install -Dm644 tools.inane.Fuji.png /app/share/icons/hicolor/256x256/apps/tools.inane.Fuji.png
       - install -Dm644 tools.inane.Fuji.metainfo.xml /app/share/metainfo/tools.inane.Fuji.metainfo.xml
     sources:
       - type: file
         path: ../../dist/fuji
+      - type: file
+        path: ../../dist/fuji-signin
       - type: file
         path: tools.inane.Fuji.desktop
       - type: file

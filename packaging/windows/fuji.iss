@@ -40,6 +40,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\..\target\release\fuji.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The sign-in window (Apple's page in WebView2).
+Source: "..\..\target\release\fuji-signin.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Fuji"; Filename: "{app}\fuji.exe"

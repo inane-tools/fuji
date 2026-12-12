@@ -19,7 +19,7 @@ use gpui::{
 use crate::assets::icon;
 use crate::input::{FocusNext, FocusPrev, Submitted, TextInput};
 use crate::security_key::{self, KeyError};
-use crate::{passkey, platform, session_store, theme};
+use crate::{passkey, platform, session_store, theme, web_signin};
 
 const CODE_LENGTH: usize = 6;
 /// How long a typed code waits for a device approval that's on its way.
@@ -98,6 +98,11 @@ pub struct LoginView {
     busy: bool,
     /// The busy wait is the passkey dialog.
     passkey_busy: bool,
+    /// The busy wait is the sign-in window.
+    window_busy: bool,
+    /// Fuji's own password form, instead of Apple's page in the sign-in
+    /// window (Apple turns most of these away; see `web_signin`).
+    password_form: bool,
     error: Option<SharedString>,
     notice: Option<SharedString>,
     focus_handle: FocusHandle,
@@ -167,13 +172,6 @@ impl LoginView {
             }),
         ];
 
-        // Focus the first empty field.
-        if apple_id.is_some() {
-            password.focus_handle(cx).focus(window);
-        } else {
-            apple_id_input.focus_handle(cx).focus(window);
-        }
-
         Self {
             auth,
             stage: Stage::Credentials,
@@ -183,12 +181,71 @@ impl LoginView {
             key_pin,
             busy: false,
             passkey_busy: false,
+            window_busy: false,
+            password_form: false,
             error: None,
             notice,
             focus_handle: cx.focus_handle(),
             bridge: Arc::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Sign in on Apple's own page, in Fuji's sign-in window.
+    fn sign_in_with_apple(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.window_busy = true;
+        self.notice = None;
+        self.set_busy(true, cx);
+        let auth = self.auth.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let cookies = match web_signin::run()? {
+                        web_signin::Outcome::Cookies(cookies) => cookies,
+                        web_signin::Outcome::Closed => return Ok(None),
+                    };
+                    let step = auth
+                        .sign_in_with_cookies(&cookies)
+                        .map_err(|err| err.to_string())?;
+                    if let SignInStep::Done(_) = &step {
+                        session_store::persist(&auth);
+                    }
+                    Ok::<_, String>(Some(step))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.window_busy = false;
+                this.set_busy(false, cx);
+                match result {
+                    Ok(Some(SignInStep::Done(account))) => cx.emit(LoginEvent::SignedIn(account)),
+                    // Apple's page finishes two-factor itself.
+                    Ok(Some(SignInStep::NeedsCode)) => {
+                        this.error = Some("Apple didn't finish signing in. Try again.".into());
+                    }
+                    Ok(None) => {}
+                    Err(message) => this.error = Some(message.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_password_form(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_form = show;
+        self.error = None;
+        if show {
+            if self.apple_id.read(cx).text().trim().is_empty() {
+                self.apple_id.focus_handle(cx).focus(window);
+            } else {
+                self.password.focus_handle(cx).focus(window);
+            }
+        }
+        cx.notify();
     }
 
     fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -664,7 +721,9 @@ impl LoginView {
         self.error = None;
         self.notice = None;
         self.code.update(cx, |c, cx| c.clear(cx));
-        self.password.focus_handle(cx).focus(window);
+        if self.password_form {
+            self.password.focus_handle(cx).focus(window);
+        }
         cx.notify();
     }
 
@@ -685,52 +744,83 @@ impl LoginView {
     }
 
     fn render_credentials(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(heading(
-                "Sign in to iCloud",
-                "Use your Apple Account to open your photo library.",
-            ))
-            .child(self.apple_id.clone())
-            .child(self.password.clone())
-            .child(primary_button(
-                "sign-in",
-                if self.busy {
-                    "Signing in\u{2026}"
-                } else {
-                    "Sign in"
-                },
-                self.busy,
-                cx.listener(|this, _, window, cx| this.sign_in(window, cx)),
-            ))
-            .when(passkey::SUPPORTED, |el| {
-                el.child(secondary_button(
-                    "sign-in-passkey",
-                    if self.passkey_busy {
-                        "Waiting for your passkey\u{2026}"
+        let col = div().flex().flex_col().gap_3().child(heading(
+            "Sign in to iCloud",
+            "Use your Apple Account to open your photo library.",
+        ));
+        if self.password_form {
+            return col
+                .child(self.apple_id.clone())
+                .child(self.password.clone())
+                .child(primary_button(
+                    "sign-in",
+                    if self.busy {
+                        "Signing in\u{2026}"
                     } else {
-                        "Sign in with a passkey"
+                        "Sign in"
                     },
                     self.busy,
-                    cx.listener(|this, _, window, cx| this.sign_in_with_passkey(window, cx)),
+                    cx.listener(|this, _, window, cx| this.sign_in(window, cx)),
                 ))
                 .child(
                     div()
                         .text_size(px(11.))
                         .text_color(theme::text_meta())
                         .child(
-                            "With your iPhone's passkey, Fuji can also ask the iPhone to search your photos.",
+                            "Apple turns most sign-ins with a password away unless they come \
+                             from its own page. Your password is never saved.",
                         ),
                 )
-            })
+                .child(link_button(
+                    "apple-page",
+                    "Sign in on Apple's page instead",
+                    cx.listener(|this, _, window, cx| this.show_password_form(false, window, cx)),
+                ));
+        }
+        col.child(primary_button(
+            "sign-in-apple",
+            if self.window_busy {
+                "Continue in the sign-in window\u{2026}"
+            } else {
+                "Sign in"
+            },
+            self.busy,
+            cx.listener(|this, _, window, cx| this.sign_in_with_apple(window, cx)),
+        ))
+        .when(passkey::SUPPORTED, |el| {
+            el.child(secondary_button(
+                "sign-in-passkey",
+                if self.passkey_busy {
+                    "Waiting for your passkey\u{2026}"
+                } else {
+                    "Sign in with a passkey"
+                },
+                self.busy,
+                cx.listener(|this, _, window, cx| this.sign_in_with_passkey(window, cx)),
+            ))
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(theme::text_meta())
-                    .child("Fuji talks only to Apple. Your password is never saved."),
+                    .child(
+                        "With your iPhone's passkey, Fuji can also ask the iPhone to search your photos.",
+                    ),
             )
+        })
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(theme::text_meta())
+                .child(
+                    "Sign in opens Apple's own sign-in page in a window. Fuji keeps only the \
+                     signed-in session, never your password.",
+                ),
+        )
+        .child(link_button(
+            "password-form",
+            "Sign in with your password here",
+            cx.listener(|this, _, window, cx| this.show_password_form(true, window, cx)),
+        ))
     }
 
     fn render_code(
@@ -979,7 +1069,6 @@ fn secondary_button(
         .justify_center()
         .rounded(theme::RADIUS_CONTROL)
         .bg(theme::fill())
-        .hover(|el| el.bg(theme::fill_hover()))
         .text_color(theme::text())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(13.))
@@ -989,7 +1078,7 @@ fn secondary_button(
                 el.opacity(0.6)
             } else {
                 el.cursor_pointer()
-                    .hover(|el| el.bg(theme::hover()))
+                    .hover(|el| el.bg(theme::fill_hover()))
                     .on_click(on_click)
             }
         })
