@@ -37,6 +37,7 @@ mod ui;
 mod updater;
 mod video;
 mod viewer;
+mod web_signin;
 mod zoom;
 
 use gpui::{
@@ -53,7 +54,13 @@ fn main() {
                 .expect("load the UI font");
             settings::Settings::init(cx);
             updater::init(settings::Settings::get(cx).auto_update, cx);
-            let saved = session_store::load();
+            // Debug builds: FUJI_SIGNED_OUT=1 shows the sign-in screen
+            // without touching the saved session.
+            let saved = if cfg!(debug_assertions) && std::env::var_os("FUJI_SIGNED_OUT").is_some() {
+                None
+            } else {
+                session_store::load()
+            };
             input::bind_keys(cx);
             grid::bind_keys(cx);
             album_picker::bind_keys(cx);

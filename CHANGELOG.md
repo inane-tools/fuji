@@ -4,6 +4,24 @@ All notable changes to Fuji are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Sign in opens Apple's own sign-in page in a window (WebView2 on Windows,
+  WebKitGTK on Linux): since December 11 Apple turns away sign-ins that
+  don't come from a browser, with "503". Two-factor codes, passkeys and
+  security keys work there as in a browser. Fuji's own password form is
+  still there, behind a link. The Flatpak moves to the GNOME runtime, which
+  has WebKitGTK; the AppImage uses the system's (libwebkit2gtk-4.1).
+
+### Fixed
+
+- A debug-build crash on the sign-in screen (a hover style set twice).
+- When Apple refuses to let Fuji search with the iPhone (since December it
+  refuses icloud.com too), Fuji says so plainly instead of showing Apple's
+  error code.
+
 ## [1.1.1] — 2026-12-12
 
 Gaifū Kaisei.

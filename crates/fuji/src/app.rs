@@ -1126,8 +1126,12 @@ impl FujiApp {
         let apple_id = account.apple_id.clone();
         // Keep the trust token so signing back in on this machine skips the code.
         let saved = session_store::load().unwrap_or_default();
-        cx.background_spawn(async { session_store::sign_out() })
-            .detach();
+        cx.background_spawn(async {
+            session_store::sign_out();
+            // And Apple's cookies in the sign-in window.
+            crate::web_signin::forget();
+        })
+        .detach();
         let auth = Arc::new(AuthClient::from_saved(&SavedSession {
             session_token: None,
             ..saved
@@ -1239,8 +1243,7 @@ impl FujiApp {
                         if std::env::var_os("FUJI_DEBUG").is_some() {
                             eprintln!("device search: {err}");
                         }
-                        let message =
-                            SharedString::from(format!("Couldn't search with your iPhone. {err}"));
+                        let message = SharedString::from(device_search_failure(&err.to_string()));
                         this.with_grid(cx, |grid, cx| {
                             grid.set_device_pending(None, cx);
                             grid.set_status(ui::Status::Failed(message), cx);
@@ -2193,3 +2196,30 @@ const NEWEST_MEMORIES: usize = 24;
 const COVER_SPARE: usize = 40;
 /// Memories' key photos looked up per request when loading their covers.
 const MEMORY_COVER_PAGE: usize = 50;
+
+/// What to say when searching with the iPhone failed.
+fn device_search_failure(err: &str) -> String {
+    // Apple's identity service refusing to register a browser: since
+    // December 2026 it does so for icloud.com too.
+    if err.contains("IDS register status Some(6003)") {
+        "Apple isn't letting Fuji search with your iPhone right now (icloud.com can't either). \
+         Showing Fuji's own results."
+            .into()
+    } else {
+        format!("Couldn't search with your iPhone. {err}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device_search_failure;
+
+    #[test]
+    fn apple_refusing_device_search_is_said_plainly() {
+        let said = device_search_failure("IDS register status Some(6003): SED:3:VEN-PROD:x:EM");
+        assert!(said.starts_with("Apple isn't letting Fuji"));
+        assert!(!said.contains("SED"));
+        let other = device_search_failure("timed out");
+        assert_eq!(other, "Couldn't search with your iPhone. timed out");
+    }
+}

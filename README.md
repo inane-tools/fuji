@@ -102,6 +102,7 @@ Fuji uses Rust (stable; see `rust-toolchain.toml`) and GPUI. `crates/fuji` is
 the app, and `crates/fuji-icloud` the iCloud side with no UI.
 
 ```sh
+cargo build --release -p fuji-signin   # the sign-in window, beside fuji
 cargo run --release -p fuji
 ```
 
@@ -118,7 +119,12 @@ and the Wayland/X11 headers, for example on Debian or Ubuntu:
 
 ```sh
 sudo apt install libvulkan1 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libudev-dev
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev   # for the sign-in window
 ```
+
+Signing in opens Apple's own page in the sign-in window (`fuji-signin`, a
+separate program so Fuji itself never loads a web engine): WebView2 on
+Windows, WebKitGTK on Linux.
 
 Tests marked `#[ignore]` talk to Apple and print only counts;
 `live_upload_delete` uploads and deletes a test image, so run it only on

@@ -49,7 +49,7 @@ jobs:
       - name: Test
         run: cargo test --workspace --release
       - name: Build
-        run: cargo build --release -p fuji
+        run: cargo build --release -p fuji -p fuji-signin
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -80,25 +80,30 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libx11-dev libx11-xcb-dev libxcb1-dev libxi-dev libxcursor-dev \
             libfontconfig1-dev libfreetype-dev libasound2-dev libdbus-1-dev \
-            libssl-dev libzstd-dev libudev-dev pkg-config file desktop-file-utils
+            libssl-dev libzstd-dev libudev-dev pkg-config file desktop-file-utils \
+            libwebkit2gtk-4.1-dev libgtk-3-dev
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --release
       - name: Build
         run: |
-          cargo build --release -p fuji
+          cargo build --release -p fuji -p fuji-signin
           mkdir -p dist
-          cp target/release/fuji dist/fuji
+          cp target/release/fuji target/release/fuji-signin dist/
       # The bare program, for the Flatpak job (not published).
       - uses: actions/upload-artifact@v4
         with:
           name: linux-binary
-          path: dist/fuji
+          path: |
+            dist/fuji
+            dist/fuji-signin
           if-no-files-found: error
       - name: AppImage
         run: |
           app=AppDir
           install -Dm755 target/release/fuji "$app/usr/bin/fuji"
+          # The sign-in window uses the system's WebKitGTK (not bundled).
+          install -Dm755 target/release/fuji-signin "$app/usr/bin/fuji-signin"
           install -Dm644 packaging/linux/tools.inane.Fuji.desktop "$app/usr/share/applications/tools.inane.Fuji.desktop"
           install -Dm644 packaging/linux/tools.inane.Fuji.png "$app/usr/share/icons/hicolor/256x256/apps/tools.inane.Fuji.png"
           cp packaging/linux/tools.inane.Fuji.desktop packaging/linux/tools.inane.Fuji.png "$app/"
@@ -120,7 +125,7 @@ jobs:
     needs: linux
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
       options: --privileged
     steps:
       - uses: actions/checkout@v4
@@ -128,7 +133,7 @@ jobs:
         with:
           name: linux-binary
           path: dist
-      - run: chmod +x dist/fuji
+      - run: chmod +x dist/fuji dist/fuji-signin
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: packaging/linux/tools.inane.Fuji.yml

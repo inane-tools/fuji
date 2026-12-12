@@ -59,6 +59,9 @@ pub enum AuthError {
     Network(#[from] ureq::Error),
     #[error("Apple returned an error ({status}): {message}")]
     Unexpected { status: u16, message: String },
+    /// The sign-in window didn't give a session; the message says why.
+    #[error("{0}")]
+    SignInWindow(String),
     /// Approval on a device didn't go through; the message says why.
     #[error("{0}")]
     Bridge(String),
@@ -178,6 +181,22 @@ impl AuthClient {
     /// iCloud's cookies, for saving (encrypted) between runs.
     pub fn export_cookies(&self) -> String {
         self.cookies.export()
+    }
+
+    /// Sign in with the cookies of a session made elsewhere: Fuji's sign-in
+    /// window, where Apple's own page signed in. `json` is in the format of
+    /// [`Self::export_cookies`].
+    pub fn sign_in_with_cookies(&self, json: &str) -> Result<SignInStep, AuthError> {
+        if self.import_cookies(json) == 0 {
+            return Err(AuthError::SignInWindow(
+                "The sign-in window didn't pass on a session. Try again.".into(),
+            ));
+        }
+        let step = self.validate()?;
+        if let SignInStep::Done(account) = &step {
+            self.state.lock().unwrap().apple_id = account.apple_id.clone();
+        }
+        Ok(step)
     }
 
     /// Restore cookies saved by [`Self::export_cookies`]. Returns how many loaded.
