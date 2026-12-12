@@ -70,7 +70,11 @@ fn main() {
                         appears_transparent: titlebar::CUSTOM,
                         ..Default::default()
                     }),
-                    window_min_size: Some(size(px(640.), px(420.))),
+                    window_min_size: Some(size(px(480.), px(420.))),
+                    // On Linux Fuji draws its own frame where the desktop
+                    // allows (GNOME on Wayland draws none for apps).
+                    window_decorations: cfg!(target_os = "linux")
+                        .then_some(gpui::WindowDecorations::Client),
                     // Matches the desktop entry on Linux (its icon and name).
                     app_id: Some("tools.inane.Fuji".into()),
                     ..Default::default()

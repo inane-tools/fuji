@@ -79,6 +79,11 @@ impl PhotoGrid {
             && self.pending_upload.take().is_none()
             && self.pending_delete.take().is_none()
         {
+            // With nothing to let go of, Esc leaves an album opened from
+            // Collections, as the bar's back button does.
+            if self.selected.is_empty() && self.back {
+                cx.emit(GridEvent::Back);
+            }
             self.selected.clear();
             self.select_anchor = None;
         }

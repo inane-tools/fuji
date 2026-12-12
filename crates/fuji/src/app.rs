@@ -35,8 +35,17 @@ use crate::{index, net, session_store, theme, thumbs, titlebar, ui};
 const PILL_RATE: f32 = 18.;
 /// Below this window width the tabs show icons only.
 const TAB_LABELS_MIN_WIDTH: f32 = 1040.;
+/// Narrower than this, the bar keeps only the mark on the left...
+const BAR_TITLE_MIN_WIDTH: f32 = 700.;
+/// The search field, one width at every window size.
+const SEARCH_WIDTH: f32 = 128.;
 /// The bar itself, measured so tab positions can be made relative to it.
 const BAR_KEY: u64 = 999;
+/// The strip holding the section tabs.
+const TABS_KEY: u64 = 998;
+/// The mark and title, and the search and account, either side of the tabs.
+const LEFT_KEY: u64 = 997;
+const RIGHT_KEY: u64 = 996;
 const SEARCH_CONTEXT: &str = "SearchField";
 
 actions!(fuji, [FocusSearch, CloseSearch]);
@@ -179,6 +188,13 @@ pub struct FujiApp {
     memories_limit: usize,
     /// The Collections page's width, measured as drawn (0 until then).
     collections_width: Rc<std::cell::Cell<f32>>,
+    /// The mark and title's width for each title, measured when it was
+    /// last drawn, and the title drawn last frame: the bar keeps a title
+    /// for as long as it fits.
+    title_widths: HashMap<SharedString, Pixels>,
+    title_drawn: Option<SharedString>,
+    /// The bar is down to its mark: pages show their own names.
+    bar_compact: bool,
     collections_scroll: gpui::ScrollHandle,
     /// Memories whose covers have been asked for, from the newest.
     memory_covers_asked: usize,
@@ -234,7 +250,7 @@ pub struct FujiApp {
 
 impl FujiApp {
     pub fn new(saved: Option<SavedSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("Search", cx).compact("search"));
+        let search = cx.new(|cx| TextInput::new("Search", cx).compact("search").height(32.));
         let _search = cx.observe(&search, |this, input, cx| {
             let text = SharedString::from(input.read(cx).text().to_string());
             this.search_changed(text, cx);
@@ -251,6 +267,9 @@ impl FujiApp {
             memories_expanded: false,
             memories_limit: 0,
             collections_width: Rc::default(),
+            title_widths: HashMap::new(),
+            title_drawn: None,
+            bar_compact: false,
             collections_scroll: gpui::ScrollHandle::new(),
             memory_covers_asked: 0,
             counts: HashMap::new(),
@@ -531,6 +550,8 @@ impl FujiApp {
         self.start_device_search(&account, auth.clone(), cx);
         self.search_text = SharedString::default();
         self.search.update(cx, |search, cx| search.clear(cx));
+        // The new pages start without their own titles: let the bar decide.
+        self.bar_compact = false;
         self.screen = Screen::Main {
             account,
             grid,
@@ -955,7 +976,7 @@ impl FujiApp {
 
     /// Cards in a row of the Collections page.
     fn collection_columns(&self) -> usize {
-        let width = self.collections_width.get() - 2. * theme::CONTENT_PADDING;
+        let width = self.collections_width.get() - 2. * theme::PAGE_PADDING;
         if width <= 0. {
             return 5;
         }
@@ -1287,39 +1308,45 @@ impl FujiApp {
             return None;
         };
         let name = display_name(account);
+        // Lined up with the items below: the same inset, and a rule spaced
+        // like the menu's own separators.
         let header = div()
             .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(8.))
-            .pt(px(6.))
-            .pb(px(10.))
-            .mb(px(4.))
-            .border_b_1()
-            .border_color(theme::line())
-            .child(ui::avatar(self.avatar.clone(), &name, px(36.)))
+            .flex_col()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .child(ui::avatar(self.avatar.clone(), &name, px(32.)))
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
-                            .truncate()
-                            .child(name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::text_meta())
-                            .truncate()
-                            .child(account.apple_id.clone()),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(17.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text())
+                                    .truncate()
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(15.))
+                                    .text_color(theme::text_meta())
+                                    .truncate()
+                                    .child(account.apple_id.clone()),
+                            ),
                     ),
             )
+            .child(div().h(px(1.)).mx(px(10.)).my(px(5.)).bg(theme::line()))
             .into_any_element();
         let this = cx.entity().downgrade();
         let (to_updates, to_settings, to_sign_out, on_dismiss) =
@@ -1335,7 +1362,13 @@ impl FujiApp {
                 .tint(theme::update()),
             );
         }
+        let to_upload = to_settings.clone();
         items.extend([
+            ui::MenuItem::new("upload", "Upload Photos and Videos", move |window, cx| {
+                to_upload
+                    .update(cx, |this, cx| this.upload(window, cx))
+                    .ok();
+            }),
             ui::MenuItem::new("settings", "Settings", move |window, cx| {
                 to_settings
                     .update(cx, |this, cx| this.select(Section::Settings, window, cx))
@@ -1403,7 +1436,7 @@ impl FujiApp {
             .id(ElementId::NamedInteger("tab".into(), key))
             .relative()
             .occlude()
-            .h(px(28.))
+            .h(px(26.))
             .flex_none()
             .px(px(if label.is_some() { 10. } else { 7. }))
             .flex()
@@ -1411,7 +1444,7 @@ impl FujiApp {
             .gap(px(7.))
             .rounded(theme::RADIUS_CONTROL)
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .map(|el| {
                 if active {
@@ -1448,7 +1481,8 @@ impl FujiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let main = matches!(self.screen, Screen::Main { .. });
-        let wide = f32::from(window.viewport_size().width) >= TAB_LABELS_MIN_WIDTH;
+        let width = f32::from(window.viewport_size().width);
+        let wide = width >= TAB_LABELS_MIN_WIDTH;
 
         // The highlight eases to wherever the selected entry was drawn.
         let selected = self
@@ -1487,15 +1521,175 @@ impl FujiApp {
             _ => None,
         };
 
+        // The page's name by the mark, as the window's title, and under it
+        // how many items the library or favorites hold.
+        // An open photo is named by its file, an open collection by its
+        // album; either way the mark turns into the way back.
+        let main_grid = match &self.screen {
+            Screen::Main {
+                grid: Some(grid), ..
+            } => Some(grid.clone()),
+            _ => None,
+        };
+        let viewing = main_grid
+            .as_ref()
+            .and_then(|grid| grid.read(cx).viewer_heading(cx));
+        let opened = match (&main_grid, self.section) {
+            (_, _) if viewing.is_some() => viewing
+                .as_ref()
+                .map(|(name, _)| SharedString::from(name.clone())),
+            (Some(grid), Section::Collection(_)) => Some(grid.read(cx).title()),
+            _ => None,
+        };
+        let label = opened.clone().unwrap_or_else(|| self.label(self.section));
+        let bounds = self.tab_bounds.clone();
+        let measured = move |key| bounds.borrow().get(&key).copied();
+        // What last frame's title took, now it's measured.
+        if let (Some(drawn), Some(left)) = (self.title_drawn.take(), measured(LEFT_KEY)) {
+            self.title_widths.insert(drawn, left.size.width);
+        }
+        // The title stays while it fits beside the tabs, before the search.
+        let fits = match (measured(LEFT_KEY), measured(RIGHT_KEY), measured(TABS_KEY)) {
+            (Some(left), Some(right), Some(tabs)) => {
+                let wide = self.title_widths.get(&label).copied().unwrap_or(px(190.));
+                left.origin.x + wide + px(8.) + tabs.size.width + px(8.) <= right.origin.x
+            }
+            _ => width >= BAR_TITLE_MIN_WIDTH,
+        };
+        let title = (main && fits).then_some(label);
+        self.title_drawn = title.clone();
+        let count = match (&self.screen, self.section) {
+            (
+                Screen::Main {
+                    grid: Some(grid), ..
+                },
+                Section::Library | Section::Favorites | Section::Collection(_),
+            ) => Some(grid.read(cx).count_label()),
+            _ => None,
+        };
+        let count = match &viewing {
+            Some((_, when)) => Some(Some(when.clone())),
+            None => count,
+        };
+        let back_from_photo = viewing.is_some();
+        let left_controls = titlebar::controls(titlebar::Side::Left, window, cx);
+        let right_controls = titlebar::controls(titlebar::Side::Right, window, cx);
+        // At its narrowest the bar is one evenly spaced row: mark and tabs
+        // at the left, search and account at the right.
+        let compact = title.is_none();
+        // Without room in the bar, the page names itself.
+        if self.bar_compact != compact {
+            self.bar_compact = compact;
+            if let Screen::Main { grid, settings, .. } = &self.screen {
+                let (grid, settings) = (grid.clone(), settings.clone());
+                if let Some(grid) = grid {
+                    grid.update(cx, |grid, cx| grid.set_title_in_page(compact, cx));
+                }
+                settings.update(cx, |settings, cx| settings.set_title_in_page(compact, cx));
+            }
+        }
         let brand = titlebar::drag_area()
+            .relative()
             .flex_none()
-            .pl(px(14.))
-            .pr(px(10.))
-            .child(titlebar::brand());
+            .gap(px(10.))
+            .when(left_controls.is_none(), |el| el.pl(px(12.)))
+            .when(!compact, |el| el.pr(px(12.)))
+            .map(|el| {
+                if opened.is_none() {
+                    return el.child(titlebar::brand());
+                }
+                // In a collection the mark makes way for the way back.
+                el.child(
+                    div()
+                        .id("bar-back")
+                        .occlude()
+                        .size(px(30.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .bg(theme::panel())
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme::hover()))
+                        .tooltip(ui::tooltip(if back_from_photo {
+                            "Back (Esc)"
+                        } else {
+                            "Collections"
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if back_from_photo {
+                                if let Screen::Main {
+                                    grid: Some(grid), ..
+                                } = &this.screen
+                                {
+                                    let grid = grid.clone();
+                                    grid.update(cx, |grid, cx| grid.back_from_viewer(cx));
+                                }
+                            } else {
+                                this.select(Section::Collections, window, cx)
+                            }
+                        }))
+                        .child(icon("previous", px(16.), theme::text())),
+                )
+            })
+            .child(self.measured(LEFT_KEY))
+            .children(title.map(|title| {
+                div()
+                    .flex()
+                    .flex_col()
+                    // A photo's long file name stops short of the tabs.
+                    .min_w_0()
+                    .max_w(px(300.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(21.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::text())
+                            .child(title),
+                    )
+                    // Its line is kept while the count loads, so the title
+                    // doesn't hop when switching pages.
+                    .children(count.map(|count| {
+                        div()
+                            .h(px(14.))
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_meta())
+                            .child(count.unwrap_or_default())
+                    }))
+            }));
 
+        // Library, Collections and Favorites in one rounded strip. Its fill
+        // is drawn behind the highlight, where the strip was measured.
+        let strip = self.tab_bounds.borrow().get(&TABS_KEY).copied();
+        let strip_fill = match (main, strip, bar) {
+            (true, Some(strip), Some(bar)) => Some(
+                div()
+                    .absolute()
+                    .left(strip.origin.x - bar.origin.x)
+                    .top(strip.origin.y - bar.origin.y)
+                    .w(strip.size.width)
+                    .h(strip.size.height)
+                    .rounded(theme::RADIUS_CONTROL)
+                    .bg(theme::panel()),
+            ),
+            _ => None,
+        };
         let tabs = main.then(|| {
-            let mut tabs = titlebar::drag_area().flex_none().gap(px(2.));
-            for section in [Section::Library, Section::Favorites, Section::Collections] {
+            let mut tabs = div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(theme::RADIUS_CONTROL)
+                .child(self.measured(TABS_KEY));
+            for section in [Section::Library, Section::Collections, Section::Favorites] {
                 let active = self.section.tab_key() == section.key();
                 tabs = tabs.child(
                     self.tab(
@@ -1510,8 +1704,33 @@ impl FujiApp {
                     ),
                 );
             }
-            tabs
+            titlebar::drag_area().flex_none().child(tabs)
         });
+        // The strip stays put from page to page: centered in the bar, and
+        // only pushed aside when the window is too narrow for that.
+        let measured = |key| self.tab_bounds.borrow().get(&key).copied();
+        let tabs_x = match (bar, strip) {
+            (Some(bar), Some(strip)) => {
+                let centered = (bar.size.width - strip.size.width) / 2.;
+                let after_left = measured(LEFT_KEY).map(|b| b.right() - bar.origin.x + px(8.));
+                let before_right = measured(RIGHT_KEY)
+                    .map(|b| b.origin.x - bar.origin.x - px(8.) - strip.size.width);
+                // With only the mark on the left, the strip sits beside it.
+                let mut x = if compact {
+                    after_left.unwrap_or(centered)
+                } else {
+                    centered
+                };
+                if let Some(max) = before_right {
+                    x = x.min(max);
+                }
+                if let Some(min) = after_left {
+                    x = x.max(min);
+                }
+                Some(x)
+            }
+            _ => None,
+        };
 
         // A newer version waiting: a ring and a badge on the account picture.
         let update = crate::updater::pending_label(cx);
@@ -1521,42 +1740,33 @@ impl FujiApp {
                 _ => (String::new(), None),
             };
             titlebar::drag_area()
+                .relative()
                 .flex_none()
-                .gap(px(4.))
-                .pr(px(8.))
+                .gap(px(6.))
+                .child(self.measured(RIGHT_KEY))
+                .when(right_controls.is_none(), |el| el.pr(px(12.)))
+                .when(right_controls.is_some(), |el| el.pr(px(8.)))
                 .child(
                     div()
                         .occlude()
                         .key_context(SEARCH_CONTEXT)
                         .on_action(cx.listener(Self::close_search))
-                        .w(px(if wide { 240. } else { 170. }))
-                        .mr(px(4.))
+                        .w(px(SEARCH_WIDTH))
                         .child(self.search.clone()),
-                )
-                .child(
-                    div().occlude().child(
-                        ui::icon_button(
-                            "upload",
-                            "upload",
-                            cx.listener(|this, _, window, cx| this.upload(window, cx)),
-                        )
-                        .tooltip(ui::tooltip("Upload photos and videos")),
-                    ),
                 )
                 .child(
                     div()
                         .id("account")
                         .relative()
                         .occlude()
-                        .size(px(28.))
+                        .size(px(32.))
                         .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_full()
                         .cursor_pointer()
-                        .hover(|el| el.bg(theme::hover()))
-                        .when(self.account_menu.is_some(), |el| el.bg(theme::hover()))
+                        .hover(|el| el.opacity(0.85))
                         .on_click(cx.listener(|this, _, _, cx| this.open_account_menu(cx)))
                         .tooltip(ui::tooltip(match &update {
                             Some(label) => format!("{name} \u{00b7} {label}"),
@@ -1572,7 +1782,7 @@ impl FujiApp {
                                 .child(ui::avatar(
                                     avatar,
                                     &name,
-                                    px(if update.is_some() { 20. } else { 22. }),
+                                    px(if update.is_some() { 28. } else { 32. }),
                                 )),
                         )
                         .when(update.is_some(), |el| {
@@ -1593,6 +1803,7 @@ impl FujiApp {
                 )
         });
 
+        let radius = titlebar::corner_radius(window);
         div()
             .relative()
             .flex()
@@ -1601,18 +1812,46 @@ impl FujiApp {
             .h(titlebar::HEIGHT)
             .w_full()
             .bg(theme::surface())
+            .rounded_t(radius)
             .child(self.measured(BAR_KEY))
+            .children(strip_fill)
             .children(pill)
+            .children(left_controls)
             .child(brand)
-            .children(tabs)
-            .child(titlebar::drag_area().flex_1())
+            .when(compact, |el| el.gap(px(6.)))
+            .when(!compact, |el| el.child(titlebar::drag_area().flex_1()))
+            .children(tabs.map(|tabs| {
+                if compact {
+                    return div().flex_none().child(tabs);
+                }
+                // Placed once measured (the first frame, unseen).
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .left(tabs_x.unwrap_or_default())
+                    .when(tabs_x.is_none(), |el| el.invisible())
+                    .child(tabs)
+            }))
+            // The room left over, between the tabs and the search.
+            .when(compact, |el| el.child(titlebar::drag_area().flex_1()))
             .children(right)
-            .when(titlebar::CUSTOM, |el| el.child(titlebar::controls(window)))
+            .children(right_controls)
     }
 }
 
 impl Render for FujiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.render_page(window, cx);
+        titlebar::frame(page, window, cx)
+    }
+}
+
+impl FujiApp {
+    /// Everything in the window, inside its frame.
+    fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         // The page got wider (or more memories showed): covers for them.
         if self.section == Section::Collections && self.memories_shown() > self.memory_covers_asked
         {
@@ -1633,6 +1872,7 @@ impl Render for FujiApp {
             .flex_col()
             .font_family(theme::FONT)
             .bg(theme::surface())
+            .rounded(titlebar::corner_radius(window))
             .text_color(theme::text())
             .on_action(cx.listener(Self::focus_search));
         let main = matches!(self.screen, Screen::Main { .. });
@@ -1694,11 +1934,13 @@ impl Render for FujiApp {
             |el, t| el.opacity(t),
         )))
     }
-}
 
-impl FujiApp {
     /// Albums, shared albums, media types and utilities, as cards.
     fn render_collections(&self, cx: &mut Context<Self>) -> gpui::Div {
+        collections::fit(
+            self.collections_width.get() - 2. * theme::PAGE_PADDING,
+            self.collection_columns(),
+        );
         // Room for every cover on the page: GPUI loads images for cards out
         // of view too, and evicting one in the frame that draws it crashes.
         let cards = self.memories_shown()
@@ -1735,13 +1977,14 @@ impl FujiApp {
                 }),
             )
         };
-        let mut page = div().flex().flex_col().gap(px(28.)).child(
-            div()
-                .text_size(px(28.))
-                .font_weight(FontWeight::BLACK)
-                .text_color(theme::text())
-                .child("Collections"),
-        );
+        // Its name is in the bar.
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .when(self.bar_compact, |el| {
+                el.child(collections::page_title("Collections").mb(px(-16.)))
+            });
         if self.memories_loading && self.memories.is_empty() {
             let columns = self.collection_columns();
             let skeletons = if columns <= 4 { columns * 2 } else { columns };
@@ -1774,12 +2017,12 @@ impl FujiApp {
                 } else {
                     "Show All".to_string()
                 };
-                ui::link(
+                ui::text_button(
                     "memories-all",
+                    None,
                     label,
                     cx.listener(|this, _, _, cx| this.toggle_memories(cx)),
                 )
-                .text_size(px(13.))
                 .into_any_element()
             });
             page = page.child(collections::section_with("Memories", toggle, cards));
@@ -1860,7 +2103,7 @@ impl FujiApp {
                     .overflow_y_scroll()
                     .track_scroll(&self.collections_scroll)
                     .bg(theme::surface())
-                    .child(page.px(px(theme::CONTENT_PADDING)).pt(px(10.)).pb(px(40.))),
+                    .child(page.px(px(theme::PAGE_PADDING)).pt(px(10.)).pb(px(40.))),
             )
             .child(ui::scrollbar(
                 "collections-scrollbar",

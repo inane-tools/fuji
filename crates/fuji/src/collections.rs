@@ -18,6 +18,23 @@ use crate::{anim, theme};
 
 /// Size of a card's cover.
 const COVER: f32 = 168.;
+
+thread_local! {
+    /// The covers' size this frame: [`COVER`] or a little more, so the
+    /// cards fill each row edge to edge.
+    static COVER_NOW: std::cell::Cell<f32> = const { std::cell::Cell::new(COVER) };
+}
+
+/// Size the covers so `columns` of them span `width`.
+pub fn fit(width: f32, columns: usize) {
+    let columns = columns.max(1) as f32;
+    let size = ((width - GAP * (columns - 1.)) / columns).max(COVER * 0.75);
+    COVER_NOW.with(|c| c.set(size));
+}
+
+fn cover_size() -> f32 {
+    COVER_NOW.with(|c| c.get())
+}
 /// Space between cards.
 const GAP: f32 = 18.;
 /// A card's width and the space between cards, for counting what fits.
@@ -67,7 +84,7 @@ pub fn skeleton_card(key: u64) -> Stateful<Div> {
     };
     div()
         .id(ElementId::NamedInteger("collection-skeleton".into(), key))
-        .w(px(COVER))
+        .w(px(cover_size()))
         .child(pulse(
             ElementId::NamedInteger("skeleton-pulse".into(), key),
             div()
@@ -76,13 +93,23 @@ pub fn skeleton_card(key: u64) -> Stateful<Div> {
                 .gap(px(6.))
                 .child(
                     div()
-                        .size(px(COVER))
+                        .size(px(cover_size()))
                         .rounded(px(12.))
                         .bg(theme::placeholder()),
                 )
-                .child(div().mt(px(4.)).child(bar(COVER * 0.6, 11.)))
-                .child(bar(COVER * 0.4, 10.)),
+                .child(div().mt(px(4.)).child(bar(cover_size() * 0.6, 11.)))
+                .child(bar(cover_size() * 0.4, 10.)),
         ))
+}
+
+/// A page's name at its top, when the title bar has no room for it.
+pub fn page_title(title: &'static str) -> Div {
+    div()
+        .text_size(px(24.))
+        .line_height(px(crate::layout::MONTH_LABEL_LINE))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme::text())
+        .child(title)
 }
 
 /// A titled run of cards that wraps onto new rows.
@@ -105,16 +132,17 @@ pub fn section_with(
                 .flex()
                 .items_center()
                 .gap(px(12.))
+                // As the gallery's month headers.
                 .child(
                     div()
-                        .text_size(px(20.))
-                        .font_weight(FontWeight::BLACK)
+                        .text_size(px(24.))
+                        .line_height(px(crate::layout::MONTH_LABEL_LINE))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme::text())
                         .child(title),
                 )
-                // Centred, then down to the heading's baseline: the smaller
-                // text sits higher in its line.
-                .children(action.map(|a| div().relative().top(px(2.)).child(a))),
+                .child(div().flex_1())
+                .children(action),
         )
         .child(div().flex().flex_wrap().gap(px(GAP)).children(cards))
 }
@@ -126,7 +154,7 @@ pub fn card(
 ) -> Stateful<Div> {
     let cover = div()
         .relative()
-        .size(px(COVER))
+        .size(px(cover_size()))
         .rounded(px(12.))
         .overflow_hidden()
         .bg(theme::placeholder())
@@ -179,7 +207,7 @@ pub fn card(
     div()
         .id(ElementId::NamedInteger("collection".into(), card.key))
         .group("collection-card")
-        .w(px(COVER))
+        .w(px(cover_size()))
         .flex()
         .flex_col()
         .gap(px(2.))

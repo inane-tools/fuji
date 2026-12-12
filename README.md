@@ -61,7 +61,9 @@ Get the latest version from [GitHub Releases](https://github.com/inane-tools/fuj
   warn: choose **More info → Run anyway**.
 - **Linux:** an x86_64 AppImage (make it executable and run it) or Flatpak
   bundle (`flatpak install --user fuji-linux-x86_64.flatpak`). Fuji isn't on
-  Flathub. Video playback is Windows-only for now.
+  Flathub. Video playback is Windows-only for now. Fuji draws its own window
+  buttons in GNOME's or KDE's style, on the side your desktop puts them
+  (Settings can hide them).
 
 Windows and AppImage builds check GitHub for updates and install them when you
 choose (Settings → About). Flatpak updates are installed manually.
@@ -132,10 +134,7 @@ little help from Claude Fable 5.2.
 
 Built on [GPUI](https://github.com/zed-industries/zed) (Apache-2.0), with
 [Framework7 Icons](https://framework7.io/icons/) (MIT), the
-[Boxicons](https://github.com/box-icons/boxicons) GitHub mark and Bluesky's
-own mark (both MIT), and [Gabarito](https://github.com/naipefoundry/gabarito)
-(SIL Open Font License), its letter spacing tightened by
-`scripts/track_font.py`. Settings lists everything else, with licenses.
+[Boxicons](https://github.com/box-icons/boxicons) GitHub mark (MIT), and [Onest](https://github.com/googlefonts/onest) (SIL Open Font License). Settings lists everything else, with licenses.
 
 ## License
 

@@ -3,9 +3,8 @@
 //! Icons are Framework7 Icons (MIT, see assets/icons/LICENSE-framework7),
 //! drawn to match Apple's SF Symbols: outline when idle, fill when active.
 //! The spinner and the update mark are drawn for Fuji; the brand marks on Settings' About are
-//! Boxicons' GitHub and Bluesky's own (both MIT). The UI font, Gabarito, is under the
-//! OFL (assets/OFL-Gabarito.txt), with its letter spacing tightened by
-//! 2% of an em (scripts/track_font.py), since GPUI can't set tracking.
+//! Boxicons' GitHub (MIT) and X's. The UI font, Onest, is under the
+//! OFL (assets/OFL-Onest.txt).
 
 use std::borrow::Cow;
 
@@ -18,6 +17,8 @@ macro_rules! embedded {
         match $path {
             $(concat!("icons/", $name, ".svg") => Some(include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice()),)*
             "icon-96.png" => Some(include_bytes!("../assets/icon-96.png").as_slice()),
+            // The inane.tools mark, for Settings' About.
+            "inane-mark.png" => Some(include_bytes!("../assets/inane-mark.png").as_slice()),
             _ => None,
         }
     };
@@ -31,6 +32,14 @@ impl AssetSource for Assets {
                 "library",
                 "library-active",
                 "update",
+                "adw-minimize",
+                "adw-maximize",
+                "adw-restore",
+                "adw-close",
+                "breeze-minimize",
+                "breeze-maximize",
+                "breeze-restore",
+                "breeze-close",
                 "favorites",
                 "favorites-active",
                 "videos",
@@ -86,12 +95,9 @@ impl AssetSource for Assets {
                 "type-screenshots",
                 "type-animated",
                 "globe",
-                // Brand marks (Boxicons GitHub, Bluesky: MIT; X) and the
-                // inane.tools wordmark, for Settings' About.
+                // Brand marks (Boxicons GitHub: MIT; X), for Settings' About.
                 "github",
-                "bluesky",
                 "x",
-                "inane",
             ]
         );
         Ok(bytes.map(Cow::Borrowed))
@@ -102,7 +108,7 @@ impl AssetSource for Assets {
     }
 }
 
-pub const FONT_BYTES: &[u8] = include_bytes!("../assets/Gabarito.ttf");
+pub const FONT_BYTES: &[u8] = include_bytes!("../assets/Onest.ttf");
 
 /// An icon by name (see the list above), sized and tinted.
 pub fn icon(name: &str, size: Pixels, color: Hsla) -> Svg {
@@ -129,11 +135,14 @@ mod tests {
             "settings-active",
             "upload",
             "update",
+            "adw-close",
+            "breeze-restore",
         ] {
             let bytes = Assets.load(&format!("icons/{name}.svg")).unwrap().unwrap();
             assert!(bytes.starts_with(b"<svg"));
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
         assert!(Assets.load("icon-96.png").unwrap().is_some());
+        assert!(Assets.load("inane-mark.png").unwrap().is_some());
     }
 }

@@ -72,6 +72,8 @@ pub fn can_upload(paths: &[PathBuf]) -> bool {
 pub struct Trash {
     serial: u64,
     pub items: Vec<IndexItem>,
+    /// From Recently Deleted: gone for good, not moved there.
+    forever: bool,
 }
 
 impl Trash {
@@ -652,9 +654,13 @@ impl PhotoGrid {
     // ---- Deleting ---------------------------------------------------------
 
     /// Whether this album's items can be deleted from here. Shared albums
-    /// belong to someone else; Recently Deleted is where deletions go.
+    /// belong to someone else. In Recently Deleted, deleting is for good.
     pub(crate) fn can_delete(&self) -> bool {
-        !matches!(self.album, Album::Shared(_) | Album::RecentlyDeleted)
+        !matches!(self.album, Album::Shared(_))
+    }
+
+    fn deletes_forever(&self) -> bool {
+        matches!(self.album, Album::RecentlyDeleted)
     }
 
     /// Ask before deleting `indices`.
@@ -679,10 +685,18 @@ impl PhotoGrid {
         count: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let title = if count == 1 {
-            "Delete this item?".to_string()
+        let forever = if self.deletes_forever() {
+            " for good"
         } else {
-            format!("Delete {} items?", crate::grid::group_digits(count))
+            ""
+        };
+        let title = if count == 1 {
+            format!("Delete this item{forever}?")
+        } else {
+            format!(
+                "Delete {} items{forever}?",
+                crate::grid::group_digits(count)
+            )
         };
         let from = match self.album {
             Album::User(_) | Album::Memory(_) => {
@@ -690,10 +704,17 @@ impl PhotoGrid {
             }
             _ => "",
         };
-        let body = format!(
-            "{} moved to Recently Deleted on all your devices, and removed for good after 30 days.{from}",
-            if count == 1 { "It's" } else { "They're" }
-        );
+        let body = if self.deletes_forever() {
+            format!(
+                "{} deleted from iCloud on all your devices. This can't be undone.",
+                if count == 1 { "It's" } else { "They're" }
+            )
+        } else {
+            format!(
+                "{} moved to Recently Deleted on all your devices, and removed for good after 30 days.{from}",
+                if count == 1 { "It's" } else { "They're" }
+            )
+        };
         let confirm = cx.weak_entity();
         let cancel = cx.weak_entity();
         ui::destructive_dialog(
@@ -741,7 +762,25 @@ impl PhotoGrid {
         self.apply_album_changes(Vec::new(), &ids);
         let count = items.len();
         let serial = TRASH_SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
-        self.trash = Some(Trash { serial, items });
+        let forever = self.deletes_forever();
+        self.trash = Some(Trash {
+            serial,
+            items,
+            forever,
+        });
+        if forever {
+            // Nothing to undo to: delete now.
+            self.commit_trash(cx);
+            self.set_status(
+                Status::Done {
+                    message: format!("Deleted {}", plural(count, "1 item", "items")).into(),
+                    reveal: None,
+                },
+                cx,
+            );
+            cx.notify();
+            return;
+        }
 
         let this = cx.weak_entity();
         let undo = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
@@ -805,8 +844,16 @@ impl PhotoGrid {
         let client = self.client.clone();
         let generation = self.generation;
         let names: Vec<String> = trash.items.iter().map(|item| item.id.clone()).collect();
+        let forever = trash.forever;
         cx.spawn(async move |this, cx| {
-            let result = net::run(move || client.set_deleted(&names, true)).await;
+            let result = net::run(move || {
+                if forever {
+                    client.expunge(&names)
+                } else {
+                    client.set_deleted(&names, true)
+                }
+            })
+            .await;
             this.update(cx, |this, cx| {
                 this.deleting -= 1;
                 let error = match result {
