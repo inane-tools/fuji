@@ -4,6 +4,15 @@ All notable changes to Fuji are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] — 2026-12-12
+
+Gaifū Kaisei.
+
+### Fixed
+
+- Signing in to Apple's push service could fail about one time in 128: the
+  connection's signature wasn't always encoded the strict way.
+
 ## [1.1.0] — 2026-12-12
 
 Gaifū Kaisei.
