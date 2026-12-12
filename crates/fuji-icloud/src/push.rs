@@ -193,7 +193,11 @@ fn sign_nonce(key: &SigningKey, timestamp_ms: u64, kind: NonceKind) -> SignedNon
 
     let sig: Signature = key.sign(&nonce);
     let (r, s) = (sig.r().to_bytes(), sig.s().to_bytes());
+    // A DER integer: no leading zero bytes (r or s starts with one about
+    // once in 256 signatures), and one zero before a high bit.
     let part = |v: &[u8]| {
+        let start = v.iter().position(|&b| b != 0).unwrap_or(v.len() - 1);
+        let v = &v[start..];
         let mut out = vec![0x02];
         let pad = v[0] > 127;
         out.push((v.len() + usize::from(pad)) as u8);
@@ -579,6 +583,19 @@ mod tests {
         let sig = Signature::from_der(&signed.signature[2..]).unwrap();
         let vk = VerifyingKey::from_sec1_bytes(&signed.public_key).unwrap();
         assert!(vk.verify(&signed.nonce, &sig).is_ok());
+    }
+
+    /// Some signatures have an r or s with a leading zero byte: their DER
+    /// must still be minimal.
+    #[test]
+    fn signatures_are_always_strict_der() {
+        let key = SigningKey::from_slice(&[9u8; 32]).unwrap();
+        for at in 0..2000 {
+            let signed = sign_nonce(&key, at, NonceKind::Ids);
+            let sig = Signature::from_der(&signed.signature[2..]).expect("strict DER");
+            let vk = VerifyingKey::from_sec1_bytes(&signed.public_key).unwrap();
+            assert!(vk.verify(&signed.nonce, &sig).is_ok());
+        }
     }
 
     #[test]
