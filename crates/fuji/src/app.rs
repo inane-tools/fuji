@@ -1546,6 +1546,10 @@ impl FujiApp {
         let measured = move |key| bounds.borrow().get(&key).copied();
         // What last frame's title took, now it's measured.
         if let (Some(drawn), Some(left)) = (self.title_drawn.take(), measured(LEFT_KEY)) {
+            // Every photo opened has its own title: keep the cache small.
+            if self.title_widths.len() >= 64 && !self.title_widths.contains_key(&drawn) {
+                self.title_widths.clear();
+            }
             self.title_widths.insert(drawn, left.size.width);
         }
         // The title stays while it fits beside the tabs, before the search.
