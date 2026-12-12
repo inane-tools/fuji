@@ -48,6 +48,7 @@ pub enum Button {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Style {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Windows,
     /// GNOME and other GTK desktops: round, filled buttons.
     Adwaita,
