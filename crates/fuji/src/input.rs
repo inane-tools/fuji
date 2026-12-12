@@ -72,6 +72,8 @@ pub struct TextInput {
     disabled: bool,
     /// A shorter field with this icon before the text, for toolbars.
     compact_icon: Option<&'static str>,
+    /// A height other than the usual, to line up with controls beside it.
+    height: Option<f32>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -91,6 +93,7 @@ impl TextInput {
             masked: false,
             disabled: false,
             compact_icon: None,
+            height: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -106,7 +109,13 @@ impl TextInput {
         self
     }
 
-    /// A 28 px field led by `icon`, to sit in the title bar.
+    /// A height other than the usual, to line up with controls beside it.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// A 28 px field led by `icon`, as in a menu or the title bar.
     pub fn compact(mut self, icon: &'static str) -> Self {
         self.compact_icon = Some(icon);
         self
@@ -711,12 +720,16 @@ impl Render for TextInput {
             // Field recipe: quiet border and fill; focus turns the border to
             // the accent.
             .w_full()
-            .h(px(if self.compact_icon.is_some() {
+            .h(px(self.height.unwrap_or(if self.compact_icon.is_some() {
                 28.
             } else {
                 36.
+            })))
+            .px(px(if self.compact_icon.is_some() {
+                11.
+            } else {
+                12.
             }))
-            .px(px(if self.compact_icon.is_some() { 9. } else { 12. }))
             .gap(px(7.))
             .rounded(theme::RADIUS_CONTROL)
             // Flat: focus shows as a lighter fill.

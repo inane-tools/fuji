@@ -5,25 +5,47 @@ use super::*;
 impl PhotoGrid {
     // ---- Rendering --------------------------------------------------------------
 
-    pub(super) fn ensure_layout(&mut self, width: f32) {
-        let stale = self
-            .layout
-            .as_ref()
-            .is_none_or(|l| (l.width - width).abs() > 0.5);
-        if !(self.layout_dirty || stale) || width <= 0. {
-            return;
-        }
-        let today = jiff::Zoned::now().date();
+    /// Lay the gallery out for `width`. Returns whether it only stretched
+    /// the rows it had (the window is being resized): they re-flow once
+    /// the size has settled.
+    pub(super) fn ensure_layout(&mut self, width: f32) -> bool {
+        let top = self.top_space();
         let params = layout::Params {
             width,
-            padding_x: theme::CONTENT_PADDING,
-            padding_right: SCRUBBER_WIDTH - theme::CONTENT_PADDING,
+            padding_x: GRID_PADDING,
+            padding_right: SCRUBBER_WIDTH - GRID_PADDING,
             target_height: self.row_height.get(),
             gap: TILE_GAP,
-            top_padding: HEADER_SPACE,
+            top_padding: top,
         };
-        self.layout = Some(layout::build(&self.index, &self.days, params, today));
+        let resized = self
+            .layout
+            .as_ref()
+            .filter(|l| (l.width - width).abs() > 0.5 && l.rows.first().is_none_or(|r| r.y == top));
+        if let Some(old) = resized.map(|l| l.width)
+            && !self.layout_dirty
+            && width > 0.
+        {
+            let now = Instant::now();
+            // Dragging the window's edge: small steps in quick succession.
+            // A big jump (maximizing) re-flows at once.
+            let dragging = self.resized_at.is_some_and(|at| now - at < RESIZE_SETTLE)
+                && (width - old).abs() / old < 0.15;
+            self.resized_at = Some(now);
+            if dragging && let Some(layout) = self.layout.as_mut() {
+                layout.stretch(width, params);
+                return true;
+            }
+        }
+        let stale = self.layout.as_ref().is_none_or(|l| {
+            (l.width - width).abs() > 0.5 || l.rows.first().is_some_and(|r| r.y != top)
+        });
+        if !(self.layout_dirty || stale) || width <= 0. {
+            return false;
+        }
+        self.layout = Some(layout::build(&self.index, &self.days, params));
         self.layout_dirty = false;
+        false
     }
 
     pub(super) fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -37,66 +59,17 @@ impl PhotoGrid {
                 .into(),
             ),
             (Some(_), _) => Some("Updating\u{2026}".into()),
-            _ if self.syncing == Some(true) => Some("Checking for changes\u{2026}".into()),
             _ => None,
         };
-        // A device's search in progress says so in words.
+        // A device's search in progress says so in words, here once there
+        // are results to show (before that, the empty gallery says it).
         let status = self
             .device_pending
             .as_ref()
-            .map(|name| SharedString::from(format!("Asking {name}\u{2026}")));
-        let syncing = sync_status.is_some();
-        let sync = div()
-            .id("sync")
-            .size(theme::CONTROL_HEIGHT)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .hover(|el| el.bg(theme::hover()))
-            .tooltip(ui::tooltip(
-                sync_status.unwrap_or_else(|| "Check for new photos".into()),
-            ))
-            .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx)))
-            .child(if syncing {
-                ui::spinner("sync-spinner", px(15.), theme::text_muted())
-            } else {
-                icon("sync", px(16.), theme::text_muted()).into_any_element()
-            });
-        // While a device searches and ours found nothing, no count yet.
-        let waiting = self.device_pending.is_some() && self.index.is_empty();
-        let count = (matches!(self.state, LoadState::Ready) && !waiting).then(|| {
-            if let Some(search) = &self.search {
-                let n = self.index.len();
-                let count = format!(
-                    "{} {}",
-                    group_digits(n),
-                    if n == 1 { "result" } else { "results" }
-                );
-                match &search.query {
-                    Matcher::Device {
-                        provider, capped, ..
-                    } => {
-                        let plus = if *capped { "+" } else { "" };
-                        let count = format!(
-                            "{}{plus} {}",
-                            group_digits(n),
-                            if n == 1 && plus.is_empty() {
-                                "result"
-                            } else {
-                                "results"
-                            }
-                        );
-                        format!("{count} \u{00b7} Provided by {provider}")
-                    }
-                    Matcher::Local(_) => count,
-                }
-            } else {
-                format_count(self.scan.as_ref().map_or(self.index.len(), |s| s.count))
-            }
-        });
+            .filter(|_| !self.index.is_empty())
+            .map(|name| SharedString::from(format!("Asking {name}\u{2026}")))
+            .or(sync_status);
+        let count = self.count_text();
         let chosen = self.selected.len();
 
         let tools = if chosen > 0 {
@@ -196,150 +169,151 @@ impl PhotoGrid {
                 })
                 .into_any_element()
         } else {
-            let weak = cx.weak_entity();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .child(sync)
-                .child(div().w(px(6.)))
-                .child(
-                    ui::icon_button(
-                        "zoom-out",
-                        "minus",
-                        cx.listener(|this, _, window, cx| this.zoom_out(&ZoomOut, window, cx)),
-                    )
-                    .tooltip(ui::tooltip("Smaller (Ctrl+-)")),
-                )
-                .child(ui::slider(
-                    "zoom-slider",
-                    settings::zoom_fraction(self.row_height.target()),
-                    px(110.),
-                    move |fraction, _, cx| {
-                        weak.update(cx, |this, cx| {
-                            this.zoom_to(settings::row_height_at(fraction), None, cx)
-                        })
-                        .ok();
-                    },
-                ))
-                .child(
-                    ui::icon_button(
-                        "zoom-in",
-                        "plus",
-                        cx.listener(|this, _, window, cx| this.zoom_in(&ZoomIn, window, cx)),
-                    )
-                    .tooltip(ui::tooltip("Larger (Ctrl+=)")),
-                )
-                .into_any_element()
+            div().into_any_element()
         };
 
-        // Under the title: the month in view, then the count.
-        let month = self
-            .month_in_view
-            .filter(|_| self.search.is_none())
-            .map(|(year, month)| format!("{} {year}", layout::month_name(month)));
-        let subtitle: Vec<String> = month.into_iter().chain(count).collect();
+        // Under the title: search results' count.
+        let subtitle: Vec<String> = count.into_iter().collect();
+        // In the library, only while there's something to say or do.
+        let stays = self.header_stays();
+        // Scrolled past a month's title, it stays at the top, where the
+        // first month's sits.
+        let month = (!stays).then(|| self.scrolled_month()).flatten();
+        let visible =
+            stays || month.is_some() || chosen > 0 || status.is_some() || self.error.is_some();
         let mut translucent = theme::surface();
-        translucent.a = 0.86;
+        translucent.a = 0.94;
+
+        // Status, errors and the selection's tools, at the right.
+        let end =
+            div()
+                // Scrolling goes through to the mosaic; clicks don't.
+                .block_mouse_except_scroll()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                // In the library, a pill on the first month's line, so the
+                // month's name stays in view beside it.
+                .when(!stays, |el| {
+                    el.h(theme::CONTROL_HEIGHT)
+                        .px(px(12.))
+                        .rounded(theme::RADIUS_CONTROL)
+                        .bg(theme::panel())
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::black().opacity(0.3),
+                            offset: point(px(0.), px(2.)),
+                            blur_radius: px(8.),
+                            spread_radius: px(0.),
+                        }])
+                })
+                .when_some(status, |el, status| {
+                    el.child(div().text_xs().text_color(theme::text_meta()).child(
+                        ui::loading_status("header-status", status, theme::text_meta()),
+                    ))
+                })
+                .when_some(self.error.clone(), |el, error| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(icon("warning", px(14.), theme::danger()))
+                            .child(div().text_color(theme::danger()).child(error))
+                            .child(retry_link(cx)),
+                    )
+                })
+                .when(matches!(self.state, LoadState::Ready), |el| el.child(tools));
 
         div()
             .absolute()
             .top_0()
             .left_0()
-            .right_0()
-            // Scrolling goes through to the mosaic; clicks don't.
-            .block_mouse_except_scroll()
+            // Clear of the scrubber.
+            .right(px(SCRUBBER_WIDTH))
             .flex()
             .items_center()
             .gap_3()
-            .px(px(theme::CONTENT_PADDING))
-            .pt(px(10.))
-            .pb(px(12.))
-            // Flat and translucent: the photos pass faintly under it.
-            .bg(translucent)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .when(self.back, |el| {
-                                el.ml(px(-8.)).child(
-                                    ui::icon_button(
-                                        "gallery-back",
-                                        "previous",
-                                        cx.listener(|_, _, _, cx| cx.emit(GridEvent::Back)),
-                                    )
-                                    .tooltip(ui::tooltip("Collections")),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(28.))
-                                    .line_height(px(32.))
-                                    .font_weight(FontWeight::BLACK)
-                                    .text_color(theme::text())
-                                    .child(self.title.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h(px(18.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(13.))
-                            .children(subtitle.into_iter().enumerate().map(|(i, part)| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .when(i > 0, |el| {
-                                        el.child(
-                                            div().text_color(theme::text_meta()).child("\u{00b7}"),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .when(i == 0, |el| {
-                                                el.font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme::text_title())
-                                            })
-                                            .when(i > 0, |el| el.text_color(theme::text_meta()))
-                                            .child(part),
-                                    )
-                            })),
-                    ),
-            )
-            .child(div().flex_1())
-            .when_some(status, |el, status| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_meta())
-                        .child(ui::loading_status(
-                            "header-status",
-                            status,
-                            theme::text_meta(),
-                        )),
-                )
+            // Lined up with the photos: they end where the scrubber starts.
+            .pl(px(GRID_PADDING))
+            .map(|el| {
+                if stays {
+                    // Flat and translucent: the photos pass faintly under it.
+                    el.block_mouse_except_scroll()
+                        .pt(px(10.))
+                        .pb(px(12.))
+                        .bg(translucent)
+                } else {
+                    // Centered on the first month's name.
+                    el.h(px(TOP_SPACE
+                        + 2. * (layout::MONTH_HEIGHT
+                            - layout::MONTH_LABEL_BOTTOM
+                            - layout::MONTH_LABEL_LINE / 2.)))
+                        .pt(px(TOP_SPACE))
+                        .when(month.is_some(), |el| {
+                            el.block_mouse_except_scroll().bg(translucent)
+                        })
+                }
             })
-            .when_some(self.error.clone(), |el, error| {
+            .when(!visible, |el| el.hidden())
+            .when(stays, |el| {
                 el.child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .child(icon("warning", px(14.), theme::danger()))
-                        .child(div().text_color(theme::danger()).child(error))
-                        .child(retry_link(cx)),
+                        .flex_col()
+                        .child(
+                            div().flex().items_center().gap(px(4.)).child(
+                                div()
+                                    .text_size(px(24.))
+                                    .line_height(px(layout::MONTH_LABEL_LINE))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme::text())
+                                    .child(self.title.clone()),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .h(px(18.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(13.))
+                                .children(subtitle.into_iter().enumerate().map(|(i, part)| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .when(i > 0, |el| {
+                                            el.child(
+                                                div()
+                                                    .text_color(theme::text_meta())
+                                                    .child("\u{00b7}"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .when(i == 0, |el| {
+                                                    el.font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(theme::text_title())
+                                                })
+                                                .when(i > 0, |el| el.text_color(theme::text_meta()))
+                                                .child(part),
+                                        )
+                                })),
+                        ),
                 )
             })
-            .when(matches!(self.state, LoadState::Ready), |el| el.child(tools))
+            .children(month.map(|month| {
+                div()
+                    .text_size(px(24.))
+                    .line_height(px(layout::MONTH_LABEL_LINE))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::text())
+                    .child(month)
+            }))
+            .child(div().flex_1())
+            .child(end)
     }
 
     pub(super) fn render_menu(
@@ -534,7 +508,7 @@ impl PhotoGrid {
                     .hint("Ctrl+-"),
                 );
             }
-            MenuKind::Header { first, month } => {
+            MenuKind::Header { first } => {
                 let first = *first;
                 let year = self
                     .days
@@ -543,9 +517,6 @@ impl PhotoGrid {
                     .flatten()
                     .map(|day| day.year());
                 let mut spans = vec![(Span::Month, "month".to_string())];
-                if !*month {
-                    spans.insert(0, (Span::Day, "day".to_string()));
-                }
                 if let Some(year) = year {
                     spans.push((Span::Year, format!("all of {year}")));
                 }
@@ -723,9 +694,23 @@ impl PhotoGrid {
                 .as_ref()
                 .is_some_and(|l| (l.width - width).abs() > 0.5)
         {
-            self.zoom_anchor = self.anchor_at(HEADER_SPACE);
+            self.zoom_anchor = self.anchor_at(self.top_space());
         }
-        self.ensure_layout(width);
+        if self.ensure_layout(width) {
+            // Re-flow once the size has rested.
+            self._resize_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RESIZE_SETTLE).await;
+                this.update(cx, |this, cx| {
+                    // Keep the photo at the top in place through it.
+                    if this.zoom_anchor.is_none() && this.top() > 0. {
+                        this.zoom_anchor = this.anchor_at(this.top_space());
+                    }
+                    this.layout_dirty = true;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
         let Some(layout) = self.layout.take() else {
             return div().flex_1().into_any_element();
         };
@@ -758,12 +743,6 @@ impl PhotoGrid {
         let flying = self.scroller.is_moving()
             && !zooming
             && (self.scroller.target() - top).abs() > viewport_h * FLYING_VIEWPORTS;
-
-        // The month under the header, once its own heading has gone under.
-        self.month_in_view = layout
-            .month_at(top + HEADER_SPACE * 0.7)
-            .filter(|mark| mark.y + layout::MONTH_HEIGHT < top + HEADER_SPACE)
-            .map(|mark| (mark.year, mark.month));
 
         let rows = layout.rows_in(top - OVERSCAN, top + viewport_h + OVERSCAN);
         if !flying {
@@ -805,20 +784,13 @@ impl PhotoGrid {
         for row in &layout.rows[rows] {
             match &row.kind {
                 RowKind::Month(label) => children.push(
-                    self.render_header_row(row, label, true, selecting, cx)
+                    self.render_header_row(row, label, selecting, cx)
                         .items_end()
-                        .pb(px(6.))
-                        .text_size(px(20.))
-                        .font_weight(FontWeight::BLACK)
-                        .text_color(theme::text())
-                        .into_any_element(),
-                ),
-                RowKind::Day(label) => children.push(
-                    self.render_header_row(row, label, false, selecting, cx)
-                        .items_center()
-                        .text_size(px(13.))
+                        .pb(px(layout::MONTH_LABEL_BOTTOM))
+                        .text_size(px(24.))
+                        .line_height(px(layout::MONTH_LABEL_LINE))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(theme::text_title())
+                        .text_color(theme::text())
                         .into_any_element(),
                 ),
                 RowKind::Tiles(tiles) => {
@@ -864,12 +836,11 @@ impl PhotoGrid {
                 .update(cx, |cache, _| cache.set_max_height(height));
         }
 
-        let marks: Vec<f32> = layout.months.iter().map(|m| m.y).collect();
-        let track = Track::new(
+        let track = Track::by_year(
             layout.height,
             viewport_h,
-            (viewport_h - SCRUBBER_TOP - SCRUBBER_INSET).max(1.),
-            &marks,
+            (viewport_h - self.scrubber_top() - SCRUBBER_INSET).max(1.),
+            &layout.months,
         );
         self.track = Some(track.clone());
         let scale = window.scale_factor();
@@ -923,20 +894,19 @@ impl PhotoGrid {
             .into_any_element()
     }
 
-    /// A month or day header. Its mark (on hover, or while selecting)
-    /// selects everything under it; right-click offers the year too.
+    /// A month's header. Its mark (on hover, or while selecting) selects
+    /// everything under it; right-click offers the year too.
     pub(super) fn render_header_row(
         &self,
         row: &layout::Row,
         label: &str,
-        month: bool,
         selecting: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let first = row.first;
-        let span = if month { Span::Month } else { Span::Day };
+        let span = Span::Month;
         let chosen = selecting && self.span_selected(first, span);
-        let group = SharedString::from(format!("header-{first}-{month}"));
+        let group = SharedString::from(format!("header-{first}"));
         let mark = div()
             .id("mark")
             .size(px(18.))
@@ -962,13 +932,10 @@ impl PhotoGrid {
                 }
             });
         div()
-            .id(ElementId::NamedInteger(
-                if month { "month-header" } else { "day-header" }.into(),
-                first as u64,
-            ))
+            .id(ElementId::NamedInteger("month-header".into(), first as u64))
             .group(group)
             .absolute()
-            .left(px(theme::CONTENT_PADDING))
+            .left(px(GRID_PADDING))
             .right(px(SCRUBBER_WIDTH))
             .top(px(row.y))
             .h(px(row.height))
@@ -978,7 +945,7 @@ impl PhotoGrid {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.focus_handle.focus(window);
-                    this.open_menu(MenuKind::Header { first, month }, event.position, cx);
+                    this.open_menu(MenuKind::Header { first }, event.position, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -986,7 +953,7 @@ impl PhotoGrid {
             .child(
                 // Centre the mark on the label's line.
                 div()
-                    .h(px(if month { 26. } else { 18. }))
+                    .h(px(layout::MONTH_LABEL_LINE))
                     .flex()
                     .items_center()
                     .child(mark),
@@ -1132,6 +1099,7 @@ impl PhotoGrid {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let scrubber_top = self.scrubber_top();
         let thumb = track.position(top);
         // Hairlines on whole device pixels, so none blur away to nothing.
         let snap = move |y: f32| (y * scale).round() / scale;
@@ -1146,13 +1114,11 @@ impl PhotoGrid {
             .flatten()
             .map(|mark| format!("{} {}", layout::month_name(mark.month), mark.year));
 
-        let years = scrubber::year_labels(&layout.months, &track, 20.);
-        let ticks = scrubber::month_ticks(&layout.months, &track, 6.);
-        let ink = if active {
-            theme::text_muted()
-        } else {
-            theme::text_meta()
-        };
+        let years = scrubber::years(&layout.months, &track, 22.);
+        // The year being shown stands out.
+        let current = layout
+            .month_at(track.scroll_for(date_at) + 1.)
+            .map(|mark| mark.year);
 
         // While dragging, follow the pointer anywhere in the window: over
         // the header or the title bar it pins to the top.
@@ -1213,7 +1179,8 @@ impl PhotoGrid {
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let Some(length) = this.track.as_ref().map(|t| t.length) {
-                    let y = f32::from(event.position.y - this.scroll.bounds().top()) - SCRUBBER_TOP;
+                    let y = f32::from(event.position.y - this.scroll.bounds().top())
+                        - this.scrubber_top();
                     this.scrub.hover = Some(y.clamp(0., length));
                     cx.notify();
                 }
@@ -1224,45 +1191,71 @@ impl PhotoGrid {
                     cx.notify();
                 }
             }))
-            .children(ticks.into_iter().map(move |y| {
+            // A line where each year begins, and its name beside it where
+            // there's room.
+            .children(years.into_iter().map(move |year| {
+                let line = snap(scrubber_top + year.position);
+                let this_year = current == Some(year.year);
                 div()
                     .absolute()
-                    .right(px(10.))
-                    .top(px(snap(SCRUBBER_TOP + y)))
-                    .w(px(4.))
-                    .h(px(hairline))
-                    .bg(theme::line())
-            }))
-            .children(years.into_iter().map(|(y, year)| {
-                div()
-                    .absolute()
-                    .right(px(18.))
-                    .top(px(SCRUBBER_TOP + y - 7.))
-                    .h(px(14.))
+                    .right(px(SCRUBBER_RAIL))
+                    .top(px(line - 8.))
+                    .h(px(16.))
                     .flex()
                     .items_center()
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ink)
-                    .child(year.to_string())
+                    .gap(px(5.))
+                    .when(year.named, |el| {
+                        el.child(
+                            div()
+                                // Figures sit high in their line: down a
+                                // touch, to center on the line beside them.
+                                .relative()
+                                .top(px(1.))
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .font_weight(if this_year {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if this_year {
+                                    theme::text()
+                                } else if active {
+                                    theme::text_muted()
+                                } else {
+                                    theme::text_meta()
+                                })
+                                .child(year.year.to_string()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w(px(if year.named { 8. } else { 5. }))
+                            .h(px(hairline))
+                            .bg(if year.named {
+                                theme::text_meta()
+                            } else {
+                                theme::line()
+                            }),
+                    )
             }))
             .when_some(pointer, |el, y| {
                 el.child(
                     div()
                         .absolute()
-                        .left(px(6.))
-                        .right(px(6.))
-                        .top(px(SCRUBBER_TOP + y))
-                        .h(px(1.))
+                        .left(px(8.))
+                        .right(px(SCRUBBER_RAIL))
+                        .top(px(snap(scrubber_top + y)))
+                        .h(px(hairline))
                         .bg(theme::text_meta()),
                 )
             })
-            // Where the gallery is scrolled to.
+            // Where the gallery is scrolled to: a pill on the rail.
             .child(
                 div()
                     .absolute()
-                    .right(px(4.))
-                    .top(px(SCRUBBER_TOP + thumb - 10.))
+                    .right(px(SCRUBBER_RAIL - 4.))
+                    .top(px(scrubber_top + thumb - 10.))
                     .w(px(3.))
                     .h(px(20.))
                     .rounded_full()
@@ -1277,12 +1270,12 @@ impl PhotoGrid {
                     div()
                         .absolute()
                         .right(px(SCRUBBER_WIDTH + 4.))
-                        .top(px(SCRUBBER_TOP + date_at - 14.))
-                        .h(px(28.))
-                        .px(px(10.))
+                        .top(px(scrubber_top + date_at - 15.))
+                        .h(px(30.))
+                        .px(px(14.))
                         .flex()
                         .items_center()
-                        .rounded(px(8.))
+                        .rounded_full()
                         .bg(theme::popover())
                         .shadow_lg()
                         .text_size(px(12.))

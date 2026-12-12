@@ -1,8 +1,8 @@
-//! Mosaic layout: justified rows grouped under month and day headers.
+//! Mosaic layout: justified rows grouped under month headers.
 //!
-//! Each day's photos flow into rows of about `target_height`; a full row is
+//! Each month's photos flow into rows of about `target_height`; a full row is
 //! scaled so its photos, at their real proportions, exactly fill the width.
-//! A day's last row keeps the target height and stays left-aligned. Every row
+//! A month's last row keeps the target height and stays left-aligned. Every row
 //! has a known position, so the gallery can draw only what's on screen.
 
 use std::ops::Range;
@@ -28,7 +28,6 @@ pub struct Params {
 pub enum RowKind {
     /// "March 2024".
     Month(String),
-    Day(String),
     Tiles(Vec<Tile>),
 }
 
@@ -44,8 +43,8 @@ pub struct Tile {
 pub struct Row {
     pub y: f32,
     pub height: f32,
-    /// The first item the row is about: a header's day or month starts
-    /// there, a tile row's first photo is it.
+    /// The first item the row is about: a header's month starts there, a
+    /// tile row's first photo is it.
     pub first: usize,
     pub kind: RowKind,
 }
@@ -61,6 +60,24 @@ pub struct Layout {
     tile_rows: Vec<(usize, usize)>,
 }
 
+impl Layout {
+    /// The same rows stretched sideways to `width`: while the window is
+    /// being resized, so photos don't hop from row to row at every step.
+    pub fn stretch(&mut self, width: f32, params: Params) {
+        let inner = |w: f32| (w - 2. * params.padding_x - params.padding_right).max(1.);
+        let k = inner(width) / inner(self.width);
+        for row in &mut self.rows {
+            if let RowKind::Tiles(tiles) = &mut row.kind {
+                for t in tiles {
+                    t.x = params.padding_x + (t.x - params.padding_x) * k;
+                    t.width *= k;
+                }
+            }
+        }
+        self.width = width;
+    }
+}
+
 /// The top of a month's section, for the timeline scrubber.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MonthMark {
@@ -70,9 +87,11 @@ pub struct MonthMark {
 }
 
 pub const MONTH_HEIGHT: f32 = 52.;
-pub const DAY_HEIGHT: f32 = 36.;
-/// Space after a day's photos.
-const DAY_SPACING: f32 = 16.;
+/// A month's name: its line, and the room under it before the photos.
+pub const MONTH_LABEL_LINE: f32 = 30.;
+pub const MONTH_LABEL_BOTTOM: f32 = 12.;
+/// Space after a month's photos.
+const MONTH_SPACING: f32 = 10.;
 const BOTTOM_PADDING: f32 = 32.;
 /// Very wide or tall photos are cropped to these proportions in the mosaic.
 const MIN_ASPECT: f32 = 0.5;
@@ -119,12 +138,11 @@ impl Layout {
 /// A stretch of the timeline to act on at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
-    Day,
     Month,
     Year,
 }
 
-/// The run of items around `index` from the same day, month or year.
+/// The run of items around `index` from the same month or year.
 /// `days` is newest first, so such items are next to each other.
 pub fn span(days: &[Option<Date>], index: usize, span: Span) -> Range<usize> {
     let Some(&day) = days.get(index) else {
@@ -132,7 +150,6 @@ pub fn span(days: &[Option<Date>], index: usize, span: Span) -> Range<usize> {
     };
     let same = |other: &Option<Date>| match (day, *other) {
         (Some(a), Some(b)) => match span {
-            Span::Day => a == b,
             Span::Month => (a.year(), a.month()) == (b.year(), b.month()),
             Span::Year => a.year() == b.year(),
         },
@@ -157,8 +174,7 @@ pub fn days(items: &[IndexItem], tz: &TimeZone) -> Vec<Option<Date>> {
 }
 
 /// Lay out `items` (newest first), whose days are `days` (see [`days`]).
-/// `today` decides labels like "Today".
-pub fn build(items: &[IndexItem], days: &[Option<Date>], params: Params, today: Date) -> Layout {
+pub fn build(items: &[IndexItem], days: &[Option<Date>], params: Params) -> Layout {
     debug_assert_eq!(items.len(), days.len());
     let mut layout = Layout {
         width: params.width,
@@ -168,51 +184,46 @@ pub fn build(items: &[IndexItem], days: &[Option<Date>], params: Params, today: 
         (params.width - 2. * params.padding_x - params.padding_right).max(params.target_height);
     let mut y = params.top_padding;
 
-    let mut last_month = None;
-    let mut seen_unknown = false;
-    let mut start = 0;
+    let month_of = |day: Option<Date>| day.map(|d| (d.year(), d.month()));
     let count = items.len().min(days.len());
+    // Months only where they come in order: an album sorted otherwise
+    // (Recently Deleted, by when things were deleted) would show each
+    // month again and again, so it's one run without headers.
+    let in_order = {
+        let mut seen = std::collections::HashSet::new();
+        let mut last = None;
+        days[..count].iter().all(|&day| {
+            let month = month_of(day);
+            month == last || {
+                last = month;
+                seen.insert(month)
+            }
+        })
+    };
+    let mut start = 0;
     while start < count {
-        let date = days[start];
+        let month = month_of(days[start]);
         let mut end = start + 1;
-        while end < count && days[end] == date {
+        while end < count && (!in_order || month_of(days[end]) == month) {
             end += 1;
         }
 
-        if let Some(date) = date {
-            if last_month != Some((date.year(), date.month())) {
-                layout.months.push(MonthMark {
-                    y,
-                    year: date.year(),
-                    month: date.month(),
-                });
-                push(
-                    &mut layout,
-                    &mut y,
-                    MONTH_HEIGHT,
-                    start,
-                    RowKind::Month(format!("{} {}", month_name(date.month()), date.year())),
-                );
-                last_month = Some((date.year(), date.month()));
-            }
-        } else if !seen_unknown || last_month.is_some() {
+        if in_order {
+            let label = match month {
+                Some((year, month)) => {
+                    layout.months.push(MonthMark { y, year, month });
+                    format!("{} {year}", month_name(month))
+                }
+                None => "Unknown date".into(),
+            };
             push(
                 &mut layout,
                 &mut y,
                 MONTH_HEIGHT,
                 start,
-                RowKind::Month("Unknown date".into()),
+                RowKind::Month(label),
             );
-            seen_unknown = true;
-            last_month = None;
         }
-        push(
-            &mut layout,
-            &mut y,
-            DAY_HEIGHT,
-            start,
-            RowKind::Day(day_label(date, today)),
-        );
 
         for (height, tiles) in justify(&items[start..end], start, inner, params) {
             let tiles: Vec<Tile> = tiles
@@ -226,7 +237,7 @@ pub fn build(items: &[IndexItem], days: &[Option<Date>], params: Params, today: 
             push(&mut layout, &mut y, height, first, RowKind::Tiles(tiles));
             y += params.gap;
         }
-        y += DAY_SPACING - params.gap;
+        y += MONTH_SPACING - params.gap;
         start = end;
     }
     layout.height = y + BOTTOM_PADDING;
@@ -246,7 +257,7 @@ fn push(layout: &mut Layout, y: &mut f32, height: f32, first: usize, kind: RowKi
     *y += height;
 }
 
-/// Break one day's items into justified rows: (row height, tiles).
+/// Break one month's items into justified rows: (row height, tiles).
 fn justify(items: &[IndexItem], first: usize, width: f32, params: Params) -> Vec<(f32, Vec<Tile>)> {
     let target = params.target_height;
     let gap = params.gap;
@@ -317,28 +328,6 @@ pub fn month_name(month: i8) -> &'static str {
     NAMES[(month.clamp(1, 12) - 1) as usize]
 }
 
-fn day_label(date: Option<Date>, today: Date) -> String {
-    let Some(date) = date else {
-        return "No date".into();
-    };
-    if date == today {
-        return "Today".into();
-    }
-    if today.yesterday().ok() == Some(date) {
-        return "Yesterday".into();
-    }
-    let weekday = match date.weekday() {
-        jiff::civil::Weekday::Monday => "Monday",
-        jiff::civil::Weekday::Tuesday => "Tuesday",
-        jiff::civil::Weekday::Wednesday => "Wednesday",
-        jiff::civil::Weekday::Thursday => "Thursday",
-        jiff::civil::Weekday::Friday => "Friday",
-        jiff::civil::Weekday::Saturday => "Saturday",
-        jiff::civil::Weekday::Sunday => "Sunday",
-    };
-    format!("{weekday} {} {}", date.day(), month_name(date.month()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,8 +360,8 @@ mod tests {
         }
     }
 
-    fn build_utc(items: &[IndexItem], params: Params, today: Date) -> Layout {
-        build(items, &days(items, &TimeZone::UTC), params, today)
+    fn build_utc(items: &[IndexItem], params: Params) -> Layout {
+        build(items, &days(items, &TimeZone::UTC), params)
     }
 
     fn tile_rows(layout: &Layout) -> Vec<(f32, Vec<Tile>)> {
@@ -392,7 +381,7 @@ mod tests {
         let items: Vec<_> = (0..12)
             .map(|i| item(today, [1.5, 0.75, 1.0, 1.33][i % 4]))
             .collect();
-        let layout = build_utc(&items, PARAMS, today);
+        let layout = build_utc(&items, PARAMS);
         let rows = tile_rows(&layout);
         let (last, full) = rows.split_last().unwrap();
         for (height, tiles) in full {
@@ -410,7 +399,7 @@ mod tests {
     fn photos_keep_their_proportions() {
         let today = date(2026, 11, 14);
         let items = vec![item(today, 1.5), item(today, 0.75), item(today, 1.0)];
-        let layout = build_utc(&items, PARAMS, today);
+        let layout = build_utc(&items, PARAMS);
         for (height, tiles) in tile_rows(&layout) {
             for tile in tiles {
                 let aspect = items[tile.index].aspect;
@@ -420,7 +409,26 @@ mod tests {
     }
 
     #[test]
-    fn headers_for_years_months_and_days() {
+    fn no_headers_when_months_come_back() {
+        // Recently Deleted's order: when deleted, not when taken.
+        let items = vec![
+            item(date(2026, 11, 2), 1.),
+            item(date(2025, 3, 1), 1.),
+            item(date(2026, 11, 9), 1.),
+        ];
+        let layout = build_utc(&items, PARAMS);
+        assert!(layout.months.is_empty());
+        assert!(
+            layout
+                .rows
+                .iter()
+                .all(|r| matches!(r.kind, RowKind::Tiles(_)))
+        );
+        assert_eq!(tile_rows(&layout)[0].1.len(), 3);
+    }
+
+    #[test]
+    fn a_header_for_each_month() {
         let today = date(2026, 11, 14);
         let items = vec![
             item(today, 1.),
@@ -429,29 +437,16 @@ mod tests {
             item(date(2026, 10, 30), 1.),
             item(date(2025, 12, 24), 1.),
         ];
-        let layout = build_utc(&items, PARAMS, today);
+        let layout = build_utc(&items, PARAMS);
         let headers: Vec<String> = layout
             .rows
             .iter()
             .filter_map(|r| match &r.kind {
-                RowKind::Month(s) => Some(format!("M {s}")),
-                RowKind::Day(s) => Some(format!("D {s}")),
+                RowKind::Month(s) => Some(s.clone()),
                 RowKind::Tiles(_) => None,
             })
             .collect();
-        assert_eq!(
-            headers,
-            [
-                "M November 2026",
-                "D Today",
-                "D Yesterday",
-                "D Monday 2 November",
-                "M October 2026",
-                "D Friday 30 October",
-                "M December 2025",
-                "D Wednesday 24 December",
-            ]
-        );
+        assert_eq!(headers, ["November 2026", "October 2026", "December 2025"]);
         // One mark per month, top to bottom, findable by position.
         let marks: Vec<(i16, i8)> = layout.months.iter().map(|m| (m.year, m.month)).collect();
         assert_eq!(marks, [(2026, 11), (2026, 10), (2025, 12)]);
@@ -459,15 +454,16 @@ mod tests {
         let october = layout.months[1];
         assert_eq!(layout.month_at(october.y + 1.), Some(october));
         assert_eq!(layout.month_at(layout.height).map(|m| m.year), Some(2025));
-        // Days, months and years as runs of items.
+        // A month's photos share rows, whatever their day.
+        assert_eq!(tile_rows(&layout)[0].1.len(), 3);
+        // Months and years as runs of items.
         let days = days(&items, &TimeZone::UTC);
-        assert_eq!(span(&days, 1, Span::Day), 1..2);
         assert_eq!(span(&days, 1, Span::Month), 0..3);
         assert_eq!(span(&days, 3, Span::Month), 3..4);
         assert_eq!(span(&days, 0, Span::Year), 0..4);
         assert_eq!(span(&days, 4, Span::Year), 4..5);
-        assert_eq!(span(&days, 9, Span::Day), 0..0);
-        // Headers know where their day or month starts.
+        assert_eq!(span(&days, 9, Span::Month), 0..0);
+        // Headers know where their month starts.
         let firsts: Vec<usize> = layout
             .rows
             .iter()
@@ -482,7 +478,6 @@ mod tests {
 
     #[test]
     fn rows_are_stacked_and_searchable() {
-        let today = date(2026, 11, 14);
         let items: Vec<_> = (0..40)
             .map(|i| {
                 item(
@@ -491,7 +486,7 @@ mod tests {
                 )
             })
             .collect();
-        let layout = build_utc(&items, PARAMS, today);
+        let layout = build_utc(&items, PARAMS);
         for pair in layout.rows.windows(2) {
             assert!(pair[1].y >= pair[0].y + pair[0].height - 0.01);
         }
@@ -519,7 +514,7 @@ mod tests {
     fn extreme_shapes_are_clamped() {
         let today = date(2026, 11, 14);
         let items = vec![item(today, 10.), item(today, 0.05), item(today, f32::NAN)];
-        let layout = build_utc(&items, PARAMS, today);
+        let layout = build_utc(&items, PARAMS);
         for (height, tiles) in tile_rows(&layout) {
             for t in tiles {
                 let a = t.width / height;
@@ -533,18 +528,12 @@ mod tests {
         let today = date(2026, 11, 14);
         let mut undated = item(today, 1.);
         undated.date = 0;
-        let layout = build_utc(&[item(today, 1.), undated], PARAMS, today);
+        let layout = build_utc(&[item(today, 1.), undated], PARAMS);
         assert!(
             layout
                 .rows
                 .iter()
                 .any(|r| r.kind == RowKind::Month("Unknown date".into()))
-        );
-        assert!(
-            layout
-                .rows
-                .iter()
-                .any(|r| r.kind == RowKind::Day("No date".into()))
         );
     }
 }

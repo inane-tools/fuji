@@ -618,58 +618,72 @@ mod live_collections {
             .as_secs();
         let name = format!("fuji-upload-test-{stamp}.png");
         let path = std::env::temp_dir().join(&name);
+        // Unique every run: iCloud turns away a photo it already has.
+        let seed = stamp.to_le_bytes();
         image::RgbaImage::from_fn(96, 64, |x, y| {
-            image::Rgba([(x * 2) as u8, (y * 3) as u8, 160, 255])
+            let s = seed[(x as usize + y as usize) % 4];
+            image::Rgba([(x * 2) as u8 ^ s, (y * 3) as u8, 160 ^ s, 255])
         })
         .save(&path)
         .unwrap();
 
-        let mut token = client.sync_token().expect("sync token");
-        let before = client.count(&fuji_icloud::Album::All).expect("count");
+        use fuji_icloud::Album;
+        // Fuji's test images, among the newest in an album.
+        let test_uploads = |album: &Album| -> Vec<String> {
+            let count = client.count(album).expect("count");
+            client
+                .fetch(album, 0, count.min(200))
+                .expect("fetch")
+                .into_iter()
+                .filter(|a| {
+                    a.filename
+                        .as_deref()
+                        .is_some_and(|n| n.starts_with("fuji-upload-test-"))
+                })
+                .map(|a| a.id.0)
+                .collect()
+        };
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !done() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(120),
+                    "timed out waiting: {what}"
+                );
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            println!("{what} after {:?}", started.elapsed());
+        };
+
+        let before = client.count(&Album::All).expect("count");
         let started = Instant::now();
         client.upload_file(&name, &path).expect("upload");
         std::fs::remove_file(&path).ok();
         println!("uploaded in {:?}", started.elapsed());
+        // Found by listing the library (the change feed can lag far behind).
+        wait_for("in the library", &|| !test_uploads(&Album::All).is_empty());
 
-        // Find it in the change feed by its file name.
-        let mut found = None;
-        while found.is_none() && started.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_secs(3));
-            let changes = client.changes(&token).expect("changes");
-            token = changes.token;
-            found = changes
-                .assets
-                .into_iter()
-                .find(|a| a.filename.as_deref() == Some(name.as_str()));
-        }
-        let asset = found.expect("the upload shows in the change feed");
-        let after = client.count(&fuji_icloud::Album::All).expect("count");
-        println!(
-            "in the feed after {:?}: aspect {:.2}, dated {}, count +{}",
-            started.elapsed(),
-            asset.aspect,
-            asset.created_at_ms > 0,
-            after as i64 - before as i64
-        );
+        // Every test image there (this one, and any an earlier run left)
+        // to Recently Deleted...
+        let uploads = test_uploads(&Album::All);
+        println!("{} test images to delete", uploads.len());
+        client.set_deleted(&uploads, true).expect("delete");
+        wait_for("out of the library", &|| {
+            test_uploads(&Album::All).is_empty()
+        });
+        let in_bin = |id: &String| test_uploads(&Album::RecentlyDeleted).contains(id);
+        wait_for("in Recently Deleted", &|| uploads.iter().all(in_bin));
 
-        let deleting = Instant::now();
-        client
-            .set_deleted(std::slice::from_ref(&asset.id.0), true)
-            .expect("delete");
-        println!("deleted in {:?}", deleting.elapsed());
-        let mut gone = false;
-        while !gone && deleting.elapsed() < Duration::from_secs(60) {
-            std::thread::sleep(Duration::from_secs(2));
-            let changes = client.changes(&token).expect("changes");
-            token = changes.token;
-            gone = changes.removed.contains(&asset.id.0);
-        }
-        let last = client.count(&fuji_icloud::Album::All).expect("count");
+        // ...then out of it for good, as Recently Deleted's Delete does.
+        let binned = test_uploads(&Album::RecentlyDeleted);
+        client.expunge(&binned).expect("delete for good");
+        wait_for("gone from Recently Deleted", &|| {
+            test_uploads(&Album::RecentlyDeleted).is_empty()
+        });
+        let last = client.count(&Album::All).expect("count");
         println!(
-            "removal in the feed: {gone} after {:?}; count back to before: {}",
-            deleting.elapsed(),
-            last == before
+            "library count back to before: {}",
+            last + uploads.len() - 1 == before
         );
-        assert!(gone);
     }
 }

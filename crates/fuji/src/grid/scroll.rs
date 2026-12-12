@@ -152,7 +152,7 @@ impl PhotoGrid {
         let Some(track) = self.track.clone() else {
             return;
         };
-        let y = f32::from(pointer.y - self.scroll.bounds().top()) - SCRUBBER_TOP;
+        let y = f32::from(pointer.y - self.scroll.bounds().top()) - self.scrubber_top();
         self.scrub.hover = Some(y.clamp(0., track.length));
         self.scroll_toward(track.scroll_for(y), cx);
     }

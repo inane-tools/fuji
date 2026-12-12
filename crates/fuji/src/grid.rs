@@ -109,7 +109,9 @@ const LOOKAHEAD_PAGES: usize = 2;
 const LOOKAHEAD_ITEMS: usize = 300;
 /// Decoded thumbnails kept in memory, at least; more when zoomed out.
 const IMAGE_CACHE_SIZE: usize = 120;
-const TILE_GAP: f32 = 4.;
+const TILE_GAP: f32 = 8.;
+/// The mosaic's margin from the window's left edge.
+const GRID_PADDING: f32 = theme::PAGE_PADDING;
 
 /// How far one wheel notch scrolls.
 const WHEEL_STEP: f32 = 120.;
@@ -125,12 +127,19 @@ const ZOOM_STEP: f32 = 1.2;
 const FLYING_VIEWPORTS: f32 = 1.5;
 
 /// The strip on the right holding the timeline scrubber.
-const SCRUBBER_WIDTH: f32 = 48.;
+const SCRUBBER_WIDTH: f32 = 60.;
 const SCRUBBER_INSET: f32 = 14.;
-/// The header floats over the top of the mosaic, which starts below it.
+/// The scrubber's year lines end this far from the window's edge, and the
+/// scroll position's pill sits just past them.
+const SCRUBBER_RAIL: f32 = 10.;
+/// The header floats over the top of the mosaic. Where it's always there
+/// (an album, search results) the mosaic starts below it; in the library it
+/// only comes up for a selection, an error or loading, over the photos.
 const HEADER_SPACE: f32 = 80.;
-/// The scrubber's track starts below the header.
-const SCRUBBER_TOP: f32 = HEADER_SPACE + 12.;
+const TOP_SPACE: f32 = 4.;
+/// While the window is being resized, the rows stretch; they re-flow once
+/// it has rested this long.
+const RESIZE_SETTLE: Duration = Duration::from_millis(180);
 /// How long the scrubber's date stays up after scrolling.
 const SCRUBBER_LINGER: Duration = Duration::from_millis(900);
 /// How far the pointer moves with the button down before a drag starts.
@@ -197,7 +206,7 @@ enum MenuKind {
     /// On one or more photos.
     Items(Vec<usize>),
     /// On a day or month header, whose first item is `first`.
-    Header { first: usize, month: bool },
+    Header { first: usize },
     /// On the gallery itself.
     Background,
     /// On the photo open in the viewer.
@@ -263,6 +272,14 @@ pub struct PhotoGrid {
     pub(crate) album: Album,
     /// The album's name, shown as the heading.
     title: SharedString,
+    /// Each album's count when last left, shown while it loads again, so
+    /// the title bar doesn't flicker between Library and Favorites.
+    known_counts: HashMap<String, usize>,
+    /// When the width last changed, and the re-flow waiting on it.
+    resized_at: Option<Instant>,
+    /// The bar has no room for the page's name: it's shown here.
+    title_in_page: bool,
+    _resize_timer: Option<gpui::Task<()>>,
     /// Opened from Collections: a back button before the title.
     back: bool,
     /// Bumped on album change so results for the old album are ignored.
@@ -277,7 +294,6 @@ pub struct PhotoGrid {
     /// What's typed in the search field, kept across album changes.
     search_text: String,
     /// The month at the top of the mosaic, for the header.
-    month_in_view: Option<(i16, i8)>,
     /// A device is searching for `search_text`; its name if known.
     device_pending: Option<SharedString>,
     scan: Option<Scan>,
@@ -371,6 +387,123 @@ impl Focusable for PhotoGrid {
 }
 
 impl PhotoGrid {
+    /// The room above the mosaic: the header's, where it stays up.
+    /// The page's name is in the title bar, so the header here only comes
+    /// up for a selection, a status or an error; unless the window is too
+    /// narrow for the bar to name it.
+    fn header_stays(&self) -> bool {
+        self.title_in_page
+    }
+
+    /// The month at the top of the gallery, once its header has scrolled
+    /// out of view: the title bar shows it instead.
+    pub fn scrolled_month(&self) -> Option<String> {
+        if self.viewer.is_some() {
+            return None;
+        }
+        let layout = self.layout.as_ref()?;
+        let top = self.top();
+        let mark = layout.month_at(top + 1.)?;
+        let header_gone = mark.y + layout::MONTH_HEIGHT - layout::MONTH_LABEL_BOTTOM <= top;
+        header_gone.then(|| format!("{} {}", layout::month_name(mark.month), mark.year))
+    }
+
+    pub fn title_in_page(&self) -> bool {
+        self.title_in_page
+    }
+
+    /// The open photo's name and when it was taken, for the title bar.
+    pub fn viewer_heading(&self, cx: &App) -> Option<(String, String)> {
+        self.viewer
+            .as_ref()
+            .map(|(viewer, _)| viewer.read(cx).heading(cx))
+    }
+
+    /// Close the open photo, as its back button does.
+    pub fn back_from_viewer(&self, cx: &mut Context<Self>) {
+        if let Some((viewer, _)) = &self.viewer {
+            viewer.update(cx, |viewer, cx| viewer.begin_close(cx));
+        }
+    }
+
+    pub fn set_title_in_page(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.title_in_page != on {
+            self.title_in_page = on;
+            cx.notify();
+        }
+    }
+
+    /// The album's name.
+    pub fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn top_space(&self) -> f32 {
+        if self.header_stays() {
+            HEADER_SPACE
+        } else {
+            TOP_SPACE
+        }
+    }
+
+    /// "31,764 items", or while searching "12 results", once known.
+    pub fn count_label(&self) -> Option<String> {
+        if self.search.is_some() {
+            return self.count_text();
+        }
+        self.loaded_count()
+            .or_else(|| {
+                self.known_counts
+                    .get(&index::album_slug(&self.album))
+                    .copied()
+            })
+            .map(format_count)
+    }
+
+    /// How many items, or results while searching, once there's a count.
+    fn count_text(&self) -> Option<String> {
+        // While a device searches and ours found nothing, no count yet.
+        let waiting = self.device_pending.is_some() && self.index.is_empty();
+        if !matches!(self.state, LoadState::Ready) || waiting {
+            return None;
+        }
+        let Some(search) = &self.search else {
+            return Some(format_count(
+                self.scan.as_ref().map_or(self.index.len(), |s| s.count),
+            ));
+        };
+        let n = self.index.len();
+        Some(match &search.query {
+            Matcher::Device {
+                provider, capped, ..
+            } => {
+                let plus = if *capped { "+" } else { "" };
+                let noun = if n == 1 && plus.is_empty() {
+                    "result"
+                } else {
+                    "results"
+                };
+                format!("{}{plus} {noun} \u{00b7} from {provider}", group_digits(n))
+            }
+            Matcher::Local(_) => format!(
+                "{} {}",
+                group_digits(n),
+                if n == 1 { "result" } else { "results" }
+            ),
+        })
+    }
+
+    /// The album's count, once known (before its items, while it loads).
+    fn loaded_count(&self) -> Option<usize> {
+        let known = matches!(self.state, LoadState::Ready) || self.scan.is_some();
+        known.then(|| self.scan.as_ref().map_or(self.index.len(), |s| s.count))
+    }
+
+    /// Where the scrubber's track starts.
+    fn scrubber_top(&self) -> f32 {
+        self.top_space() + 12.
+    }
+
     pub fn new(
         client: Arc<PhotosClient>,
         dsid: &str,
@@ -408,6 +541,10 @@ impl PhotoGrid {
             preview_dir,
             album,
             title,
+            known_counts: HashMap::new(),
+            resized_at: None,
+            title_in_page: false,
+            _resize_timer: None,
             back: false,
             generation: 0,
             state: LoadState::Loading,
@@ -415,7 +552,6 @@ impl PhotoGrid {
             days: Vec::new(),
             search: None,
             search_text: String::new(),
-            month_in_view: None,
             device_pending: None,
             scan: None,
             token: None,
@@ -499,6 +635,10 @@ impl PhotoGrid {
             cx.notify();
         }
         if album != self.album {
+            if let Some(count) = self.loaded_count() {
+                self.known_counts
+                    .insert(index::album_slug(&self.album), count);
+            }
             self.album = album;
             self.load_album(cx);
         }
@@ -812,7 +952,6 @@ impl PhotoGrid {
 
 impl Render for PhotoGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.month_in_view = None;
         let body: AnyElement = match &self.state {
             LoadState::Loading => centered(
                 div()

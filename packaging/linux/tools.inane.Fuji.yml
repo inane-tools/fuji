@@ -15,6 +15,10 @@ finish-args:
   # access, which only `all` grants; it includes the GPU).
   - --device=all
   - --socket=pulseaudio
+  # KDE's window-button layout and colors, for Fuji's own buttons (GNOME's
+  # comes through the settings portal).
+  - --filesystem=xdg-config/kwinrc:ro
+  - --filesystem=xdg-config/kdeglobals:ro
   # The saved sign-in's key, in the system keyring.
   - --talk-name=org.freedesktop.secrets
   # Downloads and exports.

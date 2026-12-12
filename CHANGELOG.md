@@ -4,6 +4,51 @@ All notable changes to Fuji are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] — 2026-12-12
+
+Gaifū Kaisei.
+
+### Added
+
+- Deleting for good from Recently Deleted, for one item or a selection.
+- Window buttons on Linux, placed as GNOME's button layout or KDE's KWin
+  settings put them (left, right or both) and drawn in Adwaita or Breeze
+  style; a Settings switch hides window buttons on every system.
+- The page's item count, or the search's result count, under its name in the
+  title bar.
+- The month at the top stays named at the top of the gallery as you scroll.
+
+### Changed
+
+- A new design: a slimmer title bar with the page's name, a centered tab
+  strip and the search and account at the right; Upload moved into the
+  account menu. Narrow windows keep an even row, down to 480 px wide.
+- A new app icon and the Onest typeface.
+- The library is grouped by month, without day headers.
+- The timeline scrubber shows every year, newest at the top and oldest at the
+  bottom, each with a line and room by how much it holds.
+- An open album's name and count are in the title bar, where the mark
+  becomes a back button; Collections lines up with the library's margins
+  and its Show All is a button.
+- Albums not in date order, such as Recently Deleted, show without month
+  headers.
+- The viewer's name, date and back button are in the title bar; its actions
+  float in a pill that shows when the pointer moves. In a window too narrow
+  for the bar to name a page, the page (or the photo) names itself.
+- While the window is being resized the rows stretch, and re-flow once it
+  rests, instead of photos jumping between rows at every step.
+- Rounder menus, tooltips and notices, and a tidier account menu.
+- Settings uses the new inane.tools mark and its pink for the About card;
+  the Bluesky link is gone.
+
+### Fixed
+
+- Loading stopped at "iCloud is still preparing your library" for accounts
+  whose indexing state never reports finished.
+- The bottom of Settings (the About card) couldn't be scrolled into view.
+- The window couldn't be resized from its top edge on Windows.
+- Searching showed a second header with the page's name.
+
 ## [1.0.1] — 2026-12-01
 
 Kanagawa-oki. All by [profi248](https://github.com/profi248).

@@ -198,7 +198,6 @@ impl PhotoGrid {
         cx.spawn(async move |this, cx| {
             let asked = Instant::now();
             let count = net::run(move || {
-                client.check_ready()?;
                 // Taken before the scan, so changes made during it are
                 // picked up after.
                 let token = want_token.then(|| client.sync_token().ok()).flatten();

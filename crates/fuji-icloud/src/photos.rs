@@ -10,7 +10,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,8 +37,6 @@ pub enum PhotosError {
         "iCloud Photos isn't available for this account. Check that iCloud Photos is turned on."
     )]
     NotAvailable,
-    #[error("iCloud is still preparing your photo library. Try again in a few minutes.")]
-    Indexing,
     #[error(
         "Apple won't share this library with the web. If Advanced Data Protection is on, turn on \"Access iCloud Data on the Web\" on your iPhone."
     )]
@@ -252,8 +249,6 @@ pub struct PhotosClient {
     shared_endpoint: Option<String>,
     /// Each memory's photos, once read.
     memory_assets: Mutex<HashMap<Arc<str>, Arc<Vec<String>>>>,
-    /// The library said it's ready once: it stays so, no need to ask again.
-    ready: AtomicBool,
     dsid: String,
     query: Vec<(&'static str, String)>,
 }
@@ -284,7 +279,6 @@ impl PhotosClient {
                 )
             }),
             memory_assets: Mutex::default(),
-            ready: AtomicBool::new(false),
             dsid: account.dsid.clone(),
             query: vec![
                 ("clientBuildNumber", CLIENT_BUILD_NUMBER.into()),
@@ -295,33 +289,6 @@ impl PhotosClient {
                 ("getCurrentSyncToken", "true".into()),
             ],
         })
-    }
-
-    /// Check that the library is ready to query. Apple sometimes reports it as
-    /// still indexing on one call and ready on the next, so retry a few times.
-    /// Once it has been ready, this answers at once (every album opened
-    /// used to wait for this request first).
-    pub fn check_ready(&self) -> Result<(), PhotosError> {
-        if self.ready.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        for attempt in 0..3 {
-            let data = self.post(
-                "records/query",
-                &json!({
-                    "query": { "recordType": "CheckIndexingState" },
-                    "zoneID": { "zoneName": "PrimarySync" },
-                }),
-            )?;
-            if data["records"][0]["fields"]["state"]["value"].as_str() == Some("FINISHED") {
-                self.ready.store(true, Ordering::Relaxed);
-                return Ok(());
-            }
-            if attempt < 2 {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-        }
-        Err(PhotosError::Indexing)
     }
 
     /// Number of items in an album.
@@ -791,6 +758,12 @@ impl PhotosClient {
     /// it, the way icloud.com does: by setting `isDeleted` on each asset.
     pub fn set_deleted(&self, names: &[String], deleted: bool) -> Result<(), PhotosError> {
         self.set_flag(names, "isDeleted", deleted)
+    }
+
+    /// Delete items in Recently Deleted for good, as icloud.com's Delete
+    /// there does: by setting `isExpunged` on each asset.
+    pub fn expunge(&self, names: &[String]) -> Result<(), PhotosError> {
+        self.set_flag(names, "isExpunged", true)
     }
 
     /// Mark items as favorites, or not, as icloud.com's heart does.

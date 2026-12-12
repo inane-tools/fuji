@@ -37,6 +37,9 @@ pub struct Settings {
     pub accent: Accent,
     /// Look for new versions on GitHub, and get them ready to install.
     pub auto_update: bool,
+    /// Show minimize, maximize and close in Fuji's bar, where Fuji draws
+    /// them (Windows, and Linux desktops that leave the frame to the app).
+    pub window_buttons: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +69,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             accent: Accent::default(),
             auto_update: true,
+            window_buttons: true,
         }
     }
 }
@@ -179,6 +183,8 @@ pub struct SettingsView {
     /// Pairing with the iPhone for search.
     pairing: gpui::Entity<PairingCard>,
     scroll: ScrollHandle,
+    /// The title bar has no room for "Settings": it heads the page.
+    title_in_page: bool,
     _settings: Subscription,
 }
 
@@ -203,6 +209,7 @@ impl SettingsView {
             credits_open: false,
             pairing,
             scroll: ScrollHandle::new(),
+            title_in_page: false,
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
         };
         view.measure_cache(cx);
@@ -347,13 +354,13 @@ impl SettingsView {
         };
 
         div()
-            .mt(px(16.))
-            .pt(px(16.))
+            .mt(px(12.))
+            .pt(px(12.))
             .border_t_1()
             .border_color(theme::hover())
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
@@ -426,6 +433,13 @@ impl SettingsView {
     }
 
     /// Bring the updates (at the bottom, in About) into view.
+    pub fn set_title_in_page(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.title_in_page != on {
+            self.title_in_page = on;
+            cx.notify();
+        }
+    }
+
     pub fn show_updates(&self) {
         self.scroll.scroll_to_bottom();
     }
@@ -459,10 +473,10 @@ const CREDITS: &[(&str, &str, &str, &str)] = &[
         "https://github.com/zed-industries/zed",
     ),
     (
-        "Gabarito",
+        "Onest",
         "typeface",
         "OFL-1.1",
-        "https://github.com/naipefoundry/gabarito",
+        "https://github.com/googlefonts/onest",
     ),
     (
         "Framework7 Icons",
@@ -475,12 +489,6 @@ const CREDITS: &[(&str, &str, &str, &str)] = &[
         "GitHub mark",
         "MIT",
         "https://github.com/box-icons/boxicons",
-    ),
-    (
-        "Bluesky",
-        "Bluesky mark",
-        "MIT",
-        "https://github.com/bluesky-social/social-app",
     ),
     (
         "ureq",
@@ -558,7 +566,7 @@ const DISCLAIMER: &str = "Fuji is an unofficial client and is not affiliated wit
     without warranty of any kind.";
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = Settings::get(cx).clone();
         let flipped = self.flipped;
 
@@ -682,6 +690,22 @@ impl Render for SettingsView {
                     flipped == Some("reduce-motion"),
                     cx.listener(|this, _, _, cx| {
                         this.flip("reduce-motion", cx, |s| s.reduce_motion = !s.reduce_motion)
+                    }),
+                ),
+            ))
+            .child(row(
+                "Window buttons",
+                "Minimize, maximize and close in the top bar. Without them, use \
+                 the keyboard or your desktop to manage the window.",
+                true,
+                ui::switch(
+                    "window-buttons",
+                    settings.window_buttons,
+                    flipped == Some("window-buttons"),
+                    cx.listener(|this, _, _, cx| {
+                        this.flip("window-buttons", cx, |s| {
+                            s.window_buttons = !s.window_buttons
+                        })
                     }),
                 ),
             ));
@@ -810,20 +834,24 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .child(
                                 div()
                                     .flex()
+                                    // The codename drops under the name when
+                                    // the window is narrow.
+                                    .flex_wrap()
                                     .items_baseline()
-                                    .gap(px(8.))
+                                    .gap_x(px(8.))
                                     .text_size(px(20.))
                                     .font_weight(FontWeight::BLACK)
                                     .text_color(theme::text())
                                     .child(format!("Fuji {}", release::major_minor(VERSION)))
                                     .when_some(view, |el, (codename, _)| {
                                         el.child(
-                                            div().text_color(theme::accent_text()).child(codename),
+                                            div().text_color(theme::inane_pink()).child(codename),
                                         )
                                     }),
                             )
@@ -831,6 +859,7 @@ impl Render for SettingsView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(theme::text_meta())
+                                    .truncate()
                                     .child(match view {
                                         Some((_, title)) => format!(
                                             "v{VERSION} \u{00b7} after Hokusai\u{2019}s \u{201c}{title}\u{201d}"
@@ -849,19 +878,13 @@ impl Render for SettingsView {
             .child(updates)
             .child(
                 div()
-                    .mt(px(16.))
-                    .pt(px(16.))
+                    .mt(px(12.))
+                    .pt(px(12.))
                     .border_t_1()
                     .border_color(theme::hover())
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(social(
-                        "about-bluesky",
-                        "bluesky",
-                        "@inane.tools on Bluesky",
-                        "https://bsky.app/profile/inane.tools",
-                    ))
                     .child(social(
                         "about-x",
                         "x",
@@ -882,11 +905,13 @@ impl Render for SettingsView {
                     ))
                     .child(div().flex_1())
                     .child(
-                        gpui::svg()
-                            .path("icons/inane.svg")
-                            .w(px(69.))
-                            .h(px(24.))
-                            .text_color(theme::text_muted()),
+                        // The mark, 192 x 177.
+                        gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(
+                            "inane-mark.png".into(),
+                        )))
+                        .h(px(28.))
+                        .w(px(28. * 192. / 177.))
+                        .flex_none(),
                     ),
             );
 
@@ -898,25 +923,26 @@ impl Render for SettingsView {
             .bg(theme::surface())
             .flex()
             .flex_col()
-            .items_center()
             .child(
                 div()
+                    // Its full height, not squeezed to the window's: the
+                    // scroll range comes from it.
+                    .flex_none()
                     .w_full()
-                    .max_w(px(680.))
-                    .px(px(theme::CONTENT_PADDING))
+                    // Centered at most 680 wide by its padding, not a
+                    // max width: text measured wider than it's drawn left
+                    // the page short, its end out of reach.
+                    .px(px(((f32::from(window.viewport_size().width) - 680.) / 2.)
+                        .max(0.)
+                        + theme::CONTENT_PADDING))
                     .pt(px(12.))
                     .pb(px(40.))
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(
-                        div()
-                            .mb(px(8.))
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::BLACK)
-                            .text_color(theme::text())
-                            .child("Settings"),
-                    )
+                    .when(self.title_in_page, |el| {
+                        el.child(crate::collections::page_title("Settings"))
+                    })
                     .child(account)
                     .child(self.pairing.clone())
                     .child(appearance)
@@ -946,17 +972,24 @@ pub(crate) fn section(tone: Tone) -> gpui::Div {
     let card = div()
         .flex()
         .flex_col()
-        .rounded(px(14.))
+        .rounded(px(16.))
         .px(px(20.))
         .py(px(16.));
+    // The About card, a little tighter.
+    let card = if matches!(tone, Tone::Accent) {
+        card.px(px(18.)).py(px(14.))
+    } else {
+        card
+    };
     match tone {
         Tone::Default => card.bg(theme::panel()),
         Tone::Warn => card.bg(theme::warn_fill()),
+        // inane.tools' pink, not the accent.
         Tone::Accent => {
-            let mut from = theme::accent();
-            from.a = 0.28;
-            let mut to = theme::accent();
-            to.a = 0.08;
+            let mut from = theme::inane_pink();
+            from.a = 0.16;
+            let mut to = theme::inane_pink();
+            to.a = 0.05;
             card.bg(gpui::linear_gradient(
                 180.,
                 gpui::linear_color_stop(from, 0.),

@@ -67,7 +67,11 @@ const HOLD_TO_PLAY: Duration = Duration::from_millis(300);
 /// Space around the image when it fits.
 const MARGIN: f32 = 16.;
 /// The viewer's own bar, under the app's title bar.
-const BAR_ROW: f32 = 52.;
+/// The room the floating pills take at the top: where they sit, and how
+/// tall they are.
+const BAR_ROW: f32 = PILL_TOP + PILL_HEIGHT;
+const PILL_TOP: f32 = 12.;
+const PILL_HEIGHT: f32 = 40.;
 /// How close to the bottom the pointer brings up the filmstrip.
 const STRIP_ZONE: f32 = 150.;
 /// Filmstrip thumbnails: size, gap, and how many each side of the photo.
@@ -984,8 +988,17 @@ impl Viewer {
         self.begin_close(cx);
     }
 
+    /// The photo's name and when it was taken, for the title bar.
+    pub fn heading(&self, cx: &App) -> (String, String) {
+        heading(
+            self.asset(self.index, cx).as_ref(),
+            self.index,
+            self.count(cx),
+        )
+    }
+
     /// Fade out, then tell the gallery to remove the viewer.
-    fn begin_close(&mut self, cx: &mut Context<Self>) {
+    pub fn begin_close(&mut self, cx: &mut Context<Self>) {
         if self.closing {
             return;
         }
@@ -1040,16 +1053,13 @@ impl Viewer {
         zoom_percent: Option<u32>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let title = asset
-            .and_then(|a| a.filename.clone())
-            .unwrap_or_else(|| "Photo".into());
+        let (title, subtitle) = heading(asset, self.index, count);
         let live = asset.is_some_and(|a| a.kind == AssetKind::LivePhoto && a.video.is_some());
-        let date = asset.and_then(|a| format_date(a.created_at_ms));
-        let position = format!(
-            "{} of {}",
-            group_digits(self.index + 1),
-            group_digits(count)
-        );
+        // The title bar names the photo; without room there, a pill does.
+        let named_here = self
+            .grid
+            .upgrade()
+            .is_some_and(|grid| grid.read(cx).title_in_page());
 
         let info_open = self.info_open;
         let can_favorite = self
@@ -1061,19 +1071,12 @@ impl Viewer {
             .upgrade()
             .is_some_and(|grid| grid.read(cx).can_add_to_album());
         let favorite = asset.is_some_and(|a| a.favorite);
-        let subtitle = match date {
-            Some(date) => format!("{date} \u{00b7} {position}"),
-            None => position,
-        };
-        // Three columns: close on the left, the photo's name in the middle,
-        // its actions on the right. The sides share the rest equally, so the
-        // name stays centered.
+        // The photo's actions, in a pill at the top right.
         let actions = div()
-            .flex_1()
             .flex()
             .items_center()
-            .justify_end()
             .gap(px(2.))
+            .when(live, |el| el.child(self.render_live_badge(cx)))
             .when_some(zoom_percent, |el, percent| {
                 // Click to go back to fit.
                 el.child(
@@ -1150,73 +1153,64 @@ impl Viewer {
                 .tooltip(ui::tooltip("Info")),
             );
 
-        let row = div()
+        // Floating, like the gallery's status: rounded, over the photo.
+        let pill = |el: gpui::Div| {
+            el.occlude()
+                .h(px(PILL_HEIGHT))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(theme::popover())
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::black().opacity(0.3),
+                    offset: gpui::point(px(0.), px(2.)),
+                    blur_radius: px(10.),
+                    spread_radius: px(0.),
+                }])
+        };
+        let name = named_here.then(|| {
+            pill(div())
+                .min_w_0()
+                .max_w(px(360.))
+                .px(px(16.))
+                .flex_col()
+                .items_start()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(13.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(theme::text_muted())
+                        .child(subtitle),
+                )
+        });
+
+        div()
+            // Clicks on the pills stay on them: the previous/next edges and
+            // the photo run under them.
+            .absolute()
+            .top(px(PILL_TOP))
+            .left(px(PILL_TOP))
+            .right(px(PILL_TOP))
             .flex()
             .items_center()
-            .gap_4()
-            .h(px(BAR_ROW))
-            // The close icon sits under the app's mark; the right side
-            // mirrors that inset.
-            .px(px(7.))
-            .child(
-                div().flex_1().flex().items_center().child(
-                    ui::icon_button(
-                        "close",
-                        "close",
-                        cx.listener(|this, _, _, cx| this.begin_close(cx)),
-                    )
-                    .tooltip(ui::tooltip("Close (Esc)")),
-                ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(px(460.))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .max_w_full()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::text())
-                                    .child(title),
-                            )
-                            .when(live, |el| el.child(self.render_live_badge(cx))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::text_muted())
-                            .child(subtitle),
-                    ),
-            )
-            .child(actions);
-
-        // Flat and translucent, like the gallery's header.
-        let mut bar_fill = theme::surface();
-        bar_fill.a = 0.72;
-        div()
-            // Clicks on the bar stay on it: the previous/next edges and the
-            // photo run under it, so a click on Info also went to the next
-            // photo (and two quick ones zoomed).
-            .block_mouse_except_scroll()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bg(bar_fill)
-            .child(row)
+            .gap(px(8.))
+            .children(name)
+            .child(div().flex_1())
+            .child(pill(actions))
     }
 
     /// Details of the photo, in a panel on the right: when, what took it
@@ -2036,6 +2030,19 @@ fn edge_button(
                 .group_hover(id, |el| el.opacity(1.))
                 .child(icon(glyph, px(20.), gpui::white())),
         )
+}
+
+/// The photo's name, and when it was taken with where it is in the album.
+fn heading(asset: Option<&Asset>, index: usize, count: usize) -> (String, String) {
+    let title = asset
+        .and_then(|a| a.filename.clone())
+        .unwrap_or_else(|| "Photo".into());
+    let position = format!("{} of {}", group_digits(index + 1), group_digits(count));
+    let subtitle = match asset.and_then(|a| format_date(a.created_at_ms)) {
+        Some(date) => format!("{date} \u{00b7} {position}"),
+        None => position,
+    };
+    (title, subtitle)
 }
 
 #[cfg(test)]

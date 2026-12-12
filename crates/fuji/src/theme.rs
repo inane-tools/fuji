@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{Hsla, Pixels, px, rgb, rgba};
 
-pub const FONT: &str = "Gabarito";
+pub const FONT: &str = "Onest";
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
 static APPLE_BLUE: AtomicBool = AtomicBool::new(false);
@@ -109,6 +109,11 @@ pub fn accent_hover() -> Hsla {
     color.l += if is_light() { -0.05 } else { 0.06 };
     color
 }
+/// The pink of the inane.tools mark, for Fuji's About card.
+pub fn inane_pink() -> Hsla {
+    gpui::hsla(326. / 360., 0.7, if is_light() { 0.48 } else { 0.72 }, 1.)
+}
+
 pub fn accent_text() -> Hsla {
     let mut color = base_accent();
     color.l = if is_light() {
@@ -158,6 +163,8 @@ pub const RADIUS_DIALOG: Pixels = px(16.);
 
 // Layout
 pub const CONTENT_PADDING: f32 = 24.;
+/// The gallery's and Collections' inset from the window's sides.
+pub const PAGE_PADDING: f32 = 16.;
 pub const CONTROL_HEIGHT: Pixels = px(32.);
 
 #[cfg(test)]
