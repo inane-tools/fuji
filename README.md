@@ -7,7 +7,7 @@ Apple makes Photos only for its own platforms. On Windows, iCloud for Windows
 just syncs a folder, and Linux has nothing. I wanted a real photo library app
 instead, so I made one.
 
-Made by [inane.tools](https://inane.tools).
+Made by [muimi](https://muimi.dev), formerly inane.tools. More about Fuji at [fuji.muimi.dev](https://fuji.muimi.dev).
 
 ![Fuji](docs/screenshots/library-dark.webp)
 
@@ -54,7 +54,7 @@ People and Trips (not on the web), and the iCloud Shared Library. See the
 
 ## Download
 
-Get the latest version from [GitHub Releases](https://github.com/inane-tools/fuji/releases/latest).
+Get the latest version from [GitHub Releases](https://github.com/muimidev/fuji/releases/latest).
 
 - **Windows:** the x64 setup installer. It installs for your account only, with
   no administrator rights needed. It isn't code-signed yet, so SmartScreen may
@@ -134,7 +134,7 @@ purpose. GPUI is pinned to an exact version; upgrade it on purpose.
 
 ## Who built Fuji?
 
-Fuji is developed with LLMs, guided by [inane.tools](https://inane.tools).
+Fuji is developed with LLMs, guided by [muimi](https://muimi.dev).
 Claude Code with Claude Opus 5.5 has written it since the first commit, with a
 little help from Claude Fable 5.2.
 
@@ -144,4 +144,4 @@ Built on [GPUI](https://github.com/zed-industries/zed) (Apache-2.0), with
 
 ## License
 
-[MIT](LICENSE) © 2026 [inane.tools](https://inane.tools)
+[MIT](LICENSE) © 2026 [muimi](https://muimi.dev)
